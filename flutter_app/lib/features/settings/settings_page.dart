@@ -724,18 +724,30 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                           final matched = _updateInfo?.assets
                               .where((a) => a.platform == platform)
                               .toList();
-                          final targetUrl = (matched != null &&
-                                  matched.isNotEmpty)
-                              ? matched.first.downloadUrl
-                              : (_updateInfo?.latestReleaseUrl ??
-                                  'https://github.com/$kGithubRepo/releases');
+                          String targetUrl;
+                          if (matched != null && matched.isNotEmpty) {
+                            final asset = matched.first;
+                            if (asset.proxyDownloadUrl != null &&
+                                asset.proxyDownloadUrl!.isNotEmpty) {
+                              final base = conn.activeEndpoint.endsWith('/')
+                                  ? conn.activeEndpoint.substring(
+                                      0, conn.activeEndpoint.length - 1)
+                                  : conn.activeEndpoint;
+                              targetUrl = '$base${asset.proxyDownloadUrl}';
+                            } else {
+                              targetUrl = asset.downloadUrl;
+                            }
+                          } else {
+                            targetUrl = _updateInfo?.latestReleaseUrl ??
+                                'https://github.com/$kGithubRepo/releases';
+                          }
                           _openExternalUrl(targetUrl);
                         },
-                        icon: const Icon(Icons.open_in_new_rounded),
+                        icon: const Icon(Icons.download_rounded),
                         label: Text(
                           _updateInfo?.hasClientUpdate == true
-                              ? '下载新版安装包 (${_updateInfo!.latestReleaseTag})'
-                              : '查看 GitHub Releases',
+                              ? '经网关中转下载新版 (${_updateInfo!.latestReleaseTag})'
+                              : '查看 / 下载 GitHub Release',
                         ),
                       ),
                     ],

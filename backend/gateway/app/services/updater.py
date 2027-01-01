@@ -5,12 +5,14 @@ import os
 import re
 import shutil
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
+from urllib.parse import urlencode
 
 import httpx
 
 from app.core.config import PROJECT_ROOT, Settings
 from app.core.schemas import ReleaseAssetInfo, UpdateCheckResponse, UpdatePullResponse
+from app.core.security import sign_proxy_params
 
 
 def _find_git_executable() -> Optional[str]:
@@ -216,10 +218,18 @@ class UpdaterService:
                 dl = a.get("browser_download_url")
                 name = a.get("name")
                 if dl and name:
+                    sig = sign_proxy_params(
+                        url=dl,
+                        source="github_release",
+                        kind="release",
+                        secret=self.settings.api_token,
+                    )
+                    proxy_qs = urlencode({"url": dl, "name": name, "sig": sig})
                     assets.append(
                         ReleaseAssetInfo(
                             name=name,
                             download_url=dl,
+                            proxy_download_url=f"/api/v1/updates/download?{proxy_qs}",
                             size_bytes=int(a.get("size") or 0),
                             platform=_classify_asset_platform(name),
                         )
@@ -331,3 +341,43 @@ class UpdaterService:
             restart_required=updated,
             deps_changed=deps_changed,
         )
+
+    def validate_release_asset_url(self, url: str) -> str:
+        allowed_prefix = f"https://github.com/{self.settings.github_repo}/releases/download/"
+        if not url.startswith(allowed_prefix):
+            raise ValueError("Only official release assets from the configured GitHub repository are allowed.")
+        return url
+
+    async def stream_release_asset(
+        self, url: str, file_name: str
+    ) -> Tuple[AsyncIterator[bytes], str, Optional[str]]:
+        self.validate_release_asset_url(url)
+        stream_client = httpx.AsyncClient(
+            proxy=self.settings.effective_proxy,
+            follow_redirects=True,
+            timeout=httpx.Timeout(120.0, connect=10.0),
+            headers={"User-Agent": "AnimeAggregator-Updater/1.0"},
+        )
+        req = stream_client.build_request("GET", url)
+        resp = await stream_client.send(req, stream=True)
+        if resp.status_code >= 400:
+            status_code = resp.status_code
+            await resp.aclose()
+            await stream_client.aclose()
+            raise RuntimeError(f"GitHub asset download HTTP {status_code}")
+
+        if file_name.lower().endswith(".apk"):
+            content_type = "application/vnd.android.package-archive"
+        else:
+            content_type = resp.headers.get("content-type", "application/octet-stream")
+        content_length = resp.headers.get("content-length")
+
+        async def _iter() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in resp.aiter_bytes(chunk_size=131072):
+                    yield chunk
+            finally:
+                await resp.aclose()
+                await stream_client.aclose()
+
+        return _iter(), content_type, content_length

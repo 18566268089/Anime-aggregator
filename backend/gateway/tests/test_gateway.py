@@ -343,6 +343,14 @@ async def test_gateway_api_safety_auth_favorites_and_search(tmp_path: Path):
             )
             assert ssrf_resp.status_code == 400
 
+            # 11. Release download relay strictly rejects non-repo URLs even with valid signature
+            evil_rel = "https://github.com/evil/repo/releases/download/v1.0.0/malware.apk"
+            evil_sig = sign_proxy_params(evil_rel, "github_release", "release", "test-secret-token")
+            rel_resp = await client.get(
+                f"/api/v1/updates/download?url={evil_rel}&name=malware.apk&sig={evil_sig}"
+            )
+            assert rel_resp.status_code == 400
+
 
 def test_semver_comparison_for_github_updates():
     assert parse_semver_tuple("v1.2.3") == (1, 2, 3)

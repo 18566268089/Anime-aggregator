@@ -293,6 +293,45 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     ) -> UpdatePullResponse:
         return await c.updater.pull_backend_updates()
 
+    @app.get("/api/v1/updates/download")
+    async def download_release_asset_proxy(
+        url: str = Query(..., description="Official GitHub Release asset URL"),
+        name: str = Query(default="app-release.apk"),
+        sig: Optional[str] = Query(default=None),
+        token: Optional[str] = Query(default=None),
+        x_api_token: Optional[str] = Header(default=None, alias="X-API-Token"),
+        c: AppContainer = Depends(get_container),
+        s: Settings = Depends(get_app_settings),
+    ):
+        verify_proxy_access(
+            url=url,
+            source="github_release",
+            kind="release",
+            sig=sig,
+            x_api_token=x_api_token,
+            token_query=token,
+            settings=s,
+        )
+        safe_name = "".join(ch for ch in name if ch.isalnum() or ch in "._-") or "release-asset.bin"
+        try:
+            stream, content_type, content_length = await c.updater.stream_release_asset(
+                url=url, file_name=safe_name
+            )
+            headers = {
+                "Content-Disposition": f'attachment; filename="{safe_name}"',
+                "Cache-Control": "no-store",
+            }
+            if content_length:
+                headers["Content-Length"] = content_length
+            return StreamingResponse(stream, media_type=content_type, headers=headers)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Failed to relay GitHub release asset: {exc}",
+            ) from exc
+
     return app
 
 

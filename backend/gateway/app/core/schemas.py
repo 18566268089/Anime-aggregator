@@ -174,6 +174,7 @@ class SettingsUpdateRequest(CamelModel):
 class ReleaseAssetInfo(CamelModel):
     name: str
     download_url: str
+    proxy_download_url: Optional[str] = None
     size_bytes: int = 0
     platform: str = "other"
 

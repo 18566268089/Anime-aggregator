@@ -485,12 +485,14 @@ class HealthProbeResult {
 class ReleaseAssetInfo {
   final String name;
   final String downloadUrl;
+  final String? proxyDownloadUrl;
   final int sizeBytes;
   final String platform;
 
   const ReleaseAssetInfo({
     required this.name,
     required this.downloadUrl,
+    this.proxyDownloadUrl,
     required this.sizeBytes,
     required this.platform,
   });
@@ -499,6 +501,7 @@ class ReleaseAssetInfo {
       ReleaseAssetInfo(
         name: (json['name'] ?? '').toString(),
         downloadUrl: (json['downloadUrl'] ?? '').toString(),
+        proxyDownloadUrl: json['proxyDownloadUrl']?.toString(),
         sizeBytes: (json['sizeBytes'] as num?)?.toInt() ?? 0,
         platform: (json['platform'] ?? 'other').toString(),
       );

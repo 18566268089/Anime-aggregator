@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '1.0.3',
+  defaultValue: '1.0.4',
 );
 const String kGithubRepo = String.fromEnvironment(
   'GITHUB_REPO',
@@ -61,7 +61,7 @@ class ClientConfig {
         apiToken: _kDefaultApiToken,
         windowsSaveDir: r'D:\AnimeGallery',
         windowsSaveTemplate: '{rating}/{artist}/{source}_{id}.{ext}',
-        androidFlagSecure: true,
+        androidFlagSecure: false,
         desktopColumns: 5,
         mobileColumns: 2,
       );

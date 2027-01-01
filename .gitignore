@@ -1,3 +1,11 @@
+# Android Signing Keys & Secrets (NEVER commit)
+*.jks
+*.keystore
+key.properties
+flutter_app/android/keystore/
+data/keystore_base64.txt
+data/github_secrets_backup.txt
+
 # Environment & Secrets
 .env
 *.local.env

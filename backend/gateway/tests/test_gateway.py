@@ -254,6 +254,23 @@ async def test_gateway_api_safety_auth_favorites_and_search(tmp_path: Path):
             uids_nsfw = {item["uid"] for item in res_nsfw.json()["items"]}
             assert uids_nsfw == {"danbooru:1", "danbooru:2"}
 
+            # 5b. Explicit-only adult filter returns ONLY explicit items (still blocking hard blacklist)
+            res_explicit_only = await client.post(
+                "/api/v1/search",
+                headers=headers,
+                json={
+                    "query": "hatsune_miku",
+                    "sources": ["safebooru", "danbooru"],
+                    "safetyMode": "nsfw",
+                    "ratings": ["explicit"],
+                },
+            )
+            assert res_explicit_only.status_code == 200
+            exp_items = res_explicit_only.json()["items"]
+            assert len(exp_items) == 1
+            assert exp_items[0]["uid"] == "danbooru:2"
+            assert exp_items[0]["rating"] == "explicit"
+
             # 6. Querying a hard-blacklisted tag directly returns empty + warning
             res_hard_q = await client.post(
                 "/api/v1/search",

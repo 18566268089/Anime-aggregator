@@ -147,6 +147,24 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
   }
 
+  Future<void> _selectQuickRatingPreset(List<ContentRating> ratings) async {
+    final wantsAdult = ratings.any((r) => r != ContentRating.general);
+    final currentSafety = ref.read(settingsProvider).effectiveSafetyMode;
+    // Automatically lift SFW lock when user explicitly picks an adult rating filter
+    if (wantsAdult && currentSafety == SafetyMode.sfw) {
+      await ref.read(settingsProvider.notifier).setSafetyMode(SafetyMode.nsfw);
+    }
+    ref
+        .read(searchProvider.notifier)
+        .updateFilters(selectedRatings: ratings);
+    await ref.read(searchProvider.notifier).executeSearch();
+  }
+
+  bool _sameRatingSet(List<ContentRating> a, List<ContentRating> b) {
+    if (a.length != b.length) return false;
+    return a.toSet().containsAll(b);
+  }
+
   @override
   Widget build(BuildContext context) {
     final conn = ref.watch(connectionProvider);
@@ -330,6 +348,59 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       },
                     ),
                   ),
+
+                // Quick Content Rating Preset Strip (1-tap SFW / Adult / R18 filtering)
+                SizedBox(
+                  height: 38,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      (
+                        '全部分级',
+                        const <ContentRating>[],
+                      ),
+                      (
+                        '仅一般向',
+                        const [ContentRating.general],
+                      ),
+                      (
+                        '擦边 / 可疑',
+                        const [
+                          ContentRating.sensitive,
+                          ContentRating.questionable,
+                        ],
+                      ),
+                      (
+                        '仅 R18 成人',
+                        const [ContentRating.explicit],
+                      ),
+                      (
+                        '成人全部 (可疑+R18)',
+                        const [
+                          ContentRating.questionable,
+                          ContentRating.explicit,
+                        ],
+                      ),
+                    ].map((preset) {
+                      final selected =
+                          _sameRatingSet(search.selectedRatings, preset.$2);
+                      return Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ChoiceChip(
+                          label: Text(
+                            preset.$1,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          selected: selected,
+                          onSelected: (_) =>
+                              _selectQuickRatingPreset(preset.$2),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
 
                 // Active include/exclude tag chips + column zoom controls
                 if (search.includeTags.isNotEmpty ||
@@ -620,7 +691,44 @@ class _FilterDrawer extends ConsumerWidget {
               selected: {settings.effectiveSafetyMode},
               onSelectionChanged: (sel) {
                 ref.read(settingsProvider.notifier).setSafetyMode(sel.first);
+                if (sel.first == SafetyMode.sfw) {
+                  ref
+                      .read(searchProvider.notifier)
+                      .updateFilters(selectedRatings: const []);
+                }
               },
+            ),
+            const SizedBox(height: 18),
+            Text('内容分级精确筛选（勾选 R18 自动解除 SFW 锁定）',
+                style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: ContentRating.values.map((r) {
+                final selected = search.selectedRatings.contains(r);
+                return FilterChip(
+                  label: Text(r.labelZh),
+                  selected: selected,
+                  onSelected: (val) {
+                    final next = List<ContentRating>.from(search.selectedRatings);
+                    if (val) {
+                      next.add(r);
+                      if (r != ContentRating.general &&
+                          settings.effectiveSafetyMode == SafetyMode.sfw) {
+                        ref
+                            .read(settingsProvider.notifier)
+                            .setSafetyMode(SafetyMode.nsfw);
+                      }
+                    } else {
+                      next.remove(r);
+                    }
+                    ref
+                        .read(searchProvider.notifier)
+                        .updateFilters(selectedRatings: next);
+                  },
+                );
+              }).toList(),
             ),
             const SizedBox(height: 18),
             Text('排序方式', style: Theme.of(context).textTheme.titleSmall),

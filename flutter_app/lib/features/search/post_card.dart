@@ -259,8 +259,9 @@ class _PostCardState extends State<PostCard> {
                 CachedNetworkImage(
                   imageUrl: thumbUrl,
                   httpHeaders: {'X-API-Token': widget.apiToken},
+                  memCacheWidth: 480,
                   fit: BoxFit.cover,
-                  fadeInDuration: const Duration(milliseconds: 180),
+                  fadeInDuration: const Duration(milliseconds: 120),
                   placeholder: (_, _) => Container(
                     color: Theme.of(context).colorScheme.surfaceContainerHighest,
                     child: const Center(

@@ -41,8 +41,8 @@ SITE_CATALOG: Tuple[SiteMeta, ...] = (
     SiteMeta("rule34", "Rule34.xxx", "gelbooru", True, True, True, False, 600, ("api_key", "user_id")),
     SiteMeta("konachan", "Konachan", "moebooru", True, True, False, True, 500, ()),
     SiteMeta("e621", "e621 / e926", "e621", False, True, False, True, 1000, ("username", "api_key")),
-    SiteMeta("xbooru", "Xbooru", "gelbooru", False, True, True, False, 600, ()),
-    SiteMeta("wallhaven", "Wallhaven", "wallhaven", True, True, False, True, 500, ("api_key",)),
+    SiteMeta("xbooru", "Xbooru", "gelbooru", True, True, True, False, 350, ()),
+    SiteMeta("wallhaven", "Wallhaven", "wallhaven", True, True, False, True, 350, ("api_key",)),
 )
 
 SITE_CATALOG_MAP: Dict[str, SiteMeta] = {m.site_key: m for m in SITE_CATALOG}

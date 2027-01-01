@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 import re
+import time
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
@@ -26,6 +28,7 @@ from app.services.content_filter import (
     sanitize_query_tags,
 )
 from app.services.dedup import deduplicate_posts
+from app.services.image_proxy import ImageProxyService
 
 
 RATING_META_RE = re.compile(r"^rating:(g|s|safe|general|sensitive|q|questionable|e|explicit)$", re.I)
@@ -68,40 +71,61 @@ def parse_freeform_query(
     return inc, exc, list(dict.fromkeys(rats))
 
 
+def _upstream_rating_tag(
+    site_key: str,
+    safety_mode: SafetyMode,
+    requested_ratings: List[ContentRating],
+) -> Optional[str]:
+    """Computes an upstream Booru rating filter tag so adult/SFW queries return relevant posts immediately."""
+    if safety_mode == SafetyMode.sfw:
+        if site_key == "danbooru":
+            return "rating:general"
+        if site_key not in ("safebooru", "e621"):
+            return "rating:safe"
+        return None
+
+    if not requested_ratings:
+        return None
+
+    rset = set(requested_ratings)
+    if rset == {ContentRating.explicit}:
+        return "rating:explicit"
+    if rset == {ContentRating.questionable} or rset == {ContentRating.sensitive, ContentRating.questionable}:
+        return "rating:questionable"
+    if rset == {ContentRating.general}:
+        return "rating:general" if site_key == "danbooru" else "rating:safe"
+    if ContentRating.general not in rset and site_key != "safebooru":
+        # User wants adult/non-general content (e.g., questionable + explicit)
+        return "-rating:general" if site_key == "danbooru" else "-rating:safe"
+    return None
+
+
 def apply_danbooru_two_tag_strategy(
     include_tags: List[str],
     exclude_tags: List[str],
     safety_mode: SafetyMode,
     has_credentials: bool,
+    rating_tag: Optional[str] = None,
 ) -> Tuple[List[str], List[str], List[str]]:
     """
     Danbooru free accounts allow at most 2 tags per query.
-    Pick the 2 most selective tags (preferring character/specific tags over generic ones like 1girl/highres),
+    Pick the 2 most selective tags, reserving 1 slot for rating tag when requested,
     and return (upstream_tags, post_filter_required_includes, post_filter_excludes).
     """
     generic_low_selectivity = {"1girl", "1boy", "solo", "highres", "absurdres", "anime", "wallpaper", "original"}
-
-    # Sort so specific tags come first, preserving relative order among equals
     ranked_includes = sorted(
         include_tags,
         key=lambda t: (1 if t in generic_low_selectivity else 0, -len(t)),
     )
 
-    if has_credentials:
-        # Registered Danbooru accounts still have limits (up to 6 tags on Basic, 2 on Member);
-        # keep upstream clean with up to 2 tags + safety rating if needed, and verify all in memory.
-        max_tags = 2
-    else:
-        max_tags = 2
-
+    effective_rating = "rating:general" if safety_mode == SafetyMode.sfw else rating_tag
     upstream: List[str] = []
-    if safety_mode == SafetyMode.sfw:
-        # Reserve 1 slot for rating:general so Danbooru returns clean SFW posts
+    if effective_rating:
         if ranked_includes:
             upstream.append(ranked_includes[0])
-        upstream.append("rating:general")
+        upstream.append(effective_rating)
     else:
-        upstream.extend(ranked_includes[:max_tags])
+        upstream.extend(ranked_includes[:2])
 
     upstream_set = set(upstream)
     remaining_includes = [t for t in include_tags if t not in upstream_set]
@@ -115,11 +139,25 @@ class AggregatorService:
         db: Database,
         booru_client: BooruBridgeClient,
         wallhaven: WallhavenAdapter,
+        image_proxy: Optional[ImageProxyService] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.booru_client = booru_client
         self.wallhaven = wallhaven
+        self.image_proxy = image_proxy
+
+        # Short circuit breaker: skip sites that recently returned 401/403 so they don't stall every search
+        self._cooldown_until: Dict[str, Tuple[float, str]] = {}
+        self._cooldown_seconds = 180.0
+
+        # Short-lived in-memory search cache (TTL 45s) for snappy back/forward & repeat queries
+        self._search_cache: Dict[str, Tuple[float, SearchResponse]] = {}
+        self._search_cache_ttl = 45.0
+
+    def invalidate_caches(self) -> None:
+        self._cooldown_until.clear()
+        self._search_cache.clear()
 
     def _make_proxy_url(self, raw_url: str, source: str, kind: str) -> str:
         sig = sign_proxy_params(
@@ -153,11 +191,26 @@ class AggregatorService:
         include_tags: List[str],
         exclude_tags: List[str],
         safety_mode: SafetyMode,
+        requested_ratings: List[ContentRating],
         page: int,
         per_source_limit: int,
     ) -> Tuple[str, List[UnifiedPost], Optional[str], Optional[SearchWarning]]:
+        now = time.time()
+        cd = self._cooldown_until.get(site_key)
+        if cd and now < cd[0]:
+            return (
+                site_key,
+                [],
+                None,
+                SearchWarning(
+                    source=site_key,
+                    code="cooldown",
+                    message=cd[1],
+                ),
+            )
+
         creds = runtime_cfg["credentials"]
-        rate_limit_ms = runtime_cfg["rate_limit_ms"]
+        rate_limit_ms = min(runtime_cfg["rate_limit_ms"], 350)
         timeout = self.settings.source_timeout_seconds
 
         try:
@@ -170,28 +223,27 @@ class AggregatorService:
                         safety_mode=safety_mode,
                         credentials=creds,
                         timeout_seconds=timeout,
+                        requested_ratings=requested_ratings,
                     ),
                     timeout=timeout + 0.5,
                 )
                 return site_key, posts, next_cursor, None
 
-            # Booru family via booru-bridge
+            rating_tag = _upstream_rating_tag(site_key, safety_mode, requested_ratings)
             extra_required_includes: List[str] = []
             fetch_limit = per_source_limit
 
             if site_key == "danbooru":
                 has_creds = bool(creds.get("username") and creds.get("api_key"))
                 upstream_tags, extra_required_includes, _ = apply_danbooru_two_tag_strategy(
-                    include_tags, exclude_tags, safety_mode, has_creds
+                    include_tags, exclude_tags, safety_mode, has_creds, rating_tag=rating_tag
                 )
-                # Fetch more posts when in-memory secondary tag filtering is needed
                 if extra_required_includes or exclude_tags:
                     fetch_limit = 100
             else:
                 upstream_tags = list(include_tags)
-                if safety_mode == SafetyMode.sfw and site_key not in ("safebooru", "e621"):
-                    # Gelbooru/Moebooru support rating:safe / rating:general
-                    upstream_tags.append("rating:safe")
+                if rating_tag:
+                    upstream_tags.append(rating_tag)
                 for ex in exclude_tags[:5]:
                     upstream_tags.append(f"-{ex}")
 
@@ -206,10 +258,9 @@ class AggregatorService:
                     rate_limit_ms=rate_limit_ms,
                     timeout_seconds=timeout,
                 ),
-                timeout=timeout + 0.8,
+                timeout=timeout + 0.7,
             )
 
-            # Danbooru in-memory secondary filtering for remaining tags beyond 2-tag limit
             if extra_required_includes:
                 req_set = {normalize_tag(t) for t in extra_required_includes}
                 posts = [
@@ -232,6 +283,13 @@ class AggregatorService:
                 ),
             )
         except Exception as exc:
+            msg = str(exc)
+            # Engage short cooldown for auth/Cloudflare rejections so future searches stay fast
+            if "401" in msg or "403" in msg:
+                self._cooldown_until[site_key] = (
+                    time.time() + self._cooldown_seconds,
+                    f"{site_key} 需要凭据或受风控限制（已暂停 3 分钟以加速检索）",
+                )
             return (
                 site_key,
                 [],
@@ -239,19 +297,41 @@ class AggregatorService:
                 SearchWarning(
                     source=site_key,
                     code="upstream_error",
-                    message=f"{site_key}: {exc}",
+                    message=f"{site_key}: {msg}",
                 ),
             )
 
     async def search(self, req: SearchRequest) -> SearchResponse:
         global_safety = await self.db.get_safety_mode()
-        # Use requested safety mode if provided, otherwise persisted global mode
         safety_mode = req.safety_mode or global_safety
+
+        # Cache lookup for non-random repeat queries
+        cache_key = ""
+        if req.sort != SortOrder.random:
+            cache_key = json.dumps(
+                {
+                    "m": safety_mode.value,
+                    "q": req.query,
+                    "i": req.include_tags,
+                    "e": req.exclude_tags,
+                    "s": req.sources,
+                    "r": [r.value for r in req.ratings],
+                    "o": req.orientation.value,
+                    "w": req.min_width,
+                    "h": req.min_height,
+                    "so": req.sort.value,
+                    "l": req.limit,
+                    "c": req.cursors,
+                },
+                sort_keys=True,
+            )
+            cached = self._search_cache.get(cache_key)
+            if cached and time.time() < cached[0]:
+                return cached[1]
 
         raw_inc, raw_exc, requested_ratings = parse_freeform_query(
             req.query, req.include_tags, req.exclude_tags, req.ratings
         )
-        # Resolve Chinese/Japanese aliases to standard Booru English tags
         resolved_inc = await self._resolve_aliases(raw_inc)
         resolved_exc = await self._resolve_aliases(raw_exc)
 
@@ -266,7 +346,6 @@ class AggregatorService:
                     message="Blocked prohibited query tags by immutable global safety policy.",
                 )
             )
-            # If user ONLY queried hard-blacklisted tags, return empty immediately
             if not clean_inc:
                 return SearchResponse(
                     items=[],
@@ -280,6 +359,11 @@ class AggregatorService:
             k for k, v in site_map.items() if v["enabled"]
         ]
 
+        only_non_general_requested = bool(requested_ratings) and (
+            ContentRating.general not in requested_ratings
+        )
+        only_explicit_requested = set(requested_ratings) == {ContentRating.explicit}
+
         active_sources: List[str] = []
         for sk in requested_sources:
             cfg = site_map.get(sk)
@@ -287,7 +371,17 @@ class AggregatorService:
                 continue
             meta = cfg["meta"]
             if safety_mode == SafetyMode.sfw and meta.nsfw_only:
-                # Physical isolation: never hit pure-NSFW sites in SFW mode
+                continue
+            # Skip general-only Safebooru when user explicitly filters for adult content
+            if safety_mode != SafetyMode.sfw and only_non_general_requested and sk == "safebooru":
+                continue
+            # Skip Wallhaven when filtering strictly for explicit without a Wallhaven API key
+            if (
+                safety_mode != SafetyMode.sfw
+                and only_explicit_requested
+                and sk == "wallhaven"
+                and not cfg["credentials"].get("api_key")
+            ):
                 continue
             active_sources.append(sk)
 
@@ -296,7 +390,7 @@ class AggregatorService:
                 SearchWarning(
                     source="aggregator",
                     code="no_active_sources",
-                    message="No eligible sources enabled for current safety mode.",
+                    message="No eligible sources enabled for current safety mode and rating filter.",
                 )
             )
             return SearchResponse(
@@ -306,7 +400,7 @@ class AggregatorService:
                 applied_safety_mode=safety_mode,
             )
 
-        per_source_limit = max(15, min(60, req.limit))
+        per_source_limit = max(15, min(50, req.limit))
         tasks = []
         for sk in active_sources:
             page_str = req.cursors.get(sk, "1")
@@ -321,6 +415,7 @@ class AggregatorService:
                     include_tags=clean_inc,
                     exclude_tags=clean_exc,
                     safety_mode=safety_mode,
+                    requested_ratings=requested_ratings,
                     page=page,
                     per_source_limit=per_source_limit,
                 )
@@ -345,7 +440,6 @@ class AggregatorService:
                 next_cursors[sk] = nxt
             raw_posts.extend(posts)
 
-        # Enforce immutable hard blacklist + 3-tier safety isolation + user soft filters
         filtered_posts: List[UnifiedPost] = []
         filtered_out = 0
         for p in raw_posts:
@@ -366,13 +460,11 @@ class AggregatorService:
         total_before_dedup = len(filtered_posts)
         deduped_posts, deduped_count = deduplicate_posts(filtered_posts)
 
-        # Sorting & multi-source balanced interleaving
         if req.sort == SortOrder.score:
             deduped_posts.sort(key=lambda p: (p.score, p.created_at), reverse=True)
         elif req.sort == SortOrder.random:
             random.shuffle(deduped_posts)
         else:
-            # Sort each source newest-first, then round-robin interleave so every responsive site is represented
             buckets: Dict[str, List[UnifiedPost]] = {}
             for p in deduped_posts:
                 buckets.setdefault(p.source, []).append(p)
@@ -392,11 +484,17 @@ class AggregatorService:
                 idx += 1
             deduped_posts = interleaved
 
-        # Limit total response size & rewrite all image URLs to local signed proxy endpoints
         sliced = deduped_posts[: req.limit]
-        proxied_items = [self._rewrite_post_urls(p) for p in sliced]
 
-        return SearchResponse(
+        # Pre-warm top 12 thumbnails in background immediately so phone fetches hit RAM/Disk cache!
+        if self.image_proxy is not None and sliced:
+            self.image_proxy.schedule_prewarm(
+                [(p.thumb_url, p.source) for p in sliced],
+                limit=12,
+            )
+
+        proxied_items = [self._rewrite_post_urls(p) for p in sliced]
+        response = SearchResponse(
             items=proxied_items,
             next_cursors=next_cursors,
             warnings=warnings,
@@ -405,3 +503,10 @@ class AggregatorService:
             deduped_count=deduped_count,
             filtered_out_count=filtered_out,
         )
+
+        if cache_key and proxied_items:
+            if len(self._search_cache) > 64:
+                self._search_cache.clear()
+            self._search_cache[cache_key] = (time.time() + self._search_cache_ttl, response)
+
+        return response

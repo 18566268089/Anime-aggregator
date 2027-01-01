@@ -30,10 +30,24 @@ class WallhavenAdapter:
         await self._client.aclose()
 
     @staticmethod
-    def _purity_mask(safety_mode: SafetyMode, has_api_key: bool) -> str:
+    def _purity_mask(
+        safety_mode: SafetyMode,
+        has_api_key: bool,
+        requested_ratings: Optional[List[ContentRating]] = None,
+    ) -> str:
         # Bitmask: SFW | Sketchy | NSFW
         if safety_mode == SafetyMode.sfw:
             return "100"
+        if requested_ratings:
+            want_sfw = ContentRating.general in requested_ratings
+            want_sketchy = (
+                ContentRating.sensitive in requested_ratings
+                or ContentRating.questionable in requested_ratings
+            )
+            want_nsfw = ContentRating.explicit in requested_ratings and has_api_key
+            mask = f"{'1' if want_sfw else '0'}{'1' if want_sketchy else '0'}{'1' if want_nsfw else '0'}"
+            if mask != "000":
+                return mask
         if has_api_key:
             return "111"
         return "110"
@@ -58,6 +72,7 @@ class WallhavenAdapter:
         safety_mode: SafetyMode,
         credentials: Dict[str, str],
         timeout_seconds: float,
+        requested_ratings: Optional[List[ContentRating]] = None,
     ) -> Tuple[List[UnifiedPost], Optional[str]]:
         api_key = (credentials.get("api_key") or "").strip()
         # Wallhaven uses space-separated natural words; convert underscores to spaces
@@ -73,7 +88,7 @@ class WallhavenAdapter:
 
         params: Dict[str, str] = {
             "categories": "010",  # Anime category focus
-            "purity": self._purity_mask(safety_mode, bool(api_key)),
+            "purity": self._purity_mask(safety_mode, bool(api_key), requested_ratings),
             "sorting": "date_added",
             "order": "desc",
             "page": str(max(1, page)),

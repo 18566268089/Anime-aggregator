@@ -49,6 +49,7 @@ class AppContainer:
             db=self.db,
             booru_client=self.booru_client,
             wallhaven=self.wallhaven,
+            image_proxy=self.image_proxy,
         )
         self.started_at = time.time()
 
@@ -266,6 +267,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             await c.db.replace_soft_blocked_tags(req.soft_blocked_tags)
         if req.sites:
             await c.db.update_site_configs(req.sites)
+        c.aggregator.invalidate_caches()
         return await get_all_settings(_token=_token, c=c)
 
     @app.delete("/api/v1/cache")

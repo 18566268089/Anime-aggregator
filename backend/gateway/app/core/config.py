@@ -51,12 +51,12 @@ class Settings(BaseSettings):
     wallhaven_api_key: Optional[str] = None
 
     # Per-source request timeout in seconds
-    source_timeout_seconds: float = 4.0
+    source_timeout_seconds: float = 2.8
 
     # GitHub self-update hosting
     github_repo: str = "18566268089/Anime-aggregator"
     github_branch: str = "main"
-    app_version: str = "1.0.0"
+    app_version: str = "1.0.1"
 
     # Phase 3 reserved
     wd14_model_dir: str = str(GATEWAY_DIR / "models_onnx")

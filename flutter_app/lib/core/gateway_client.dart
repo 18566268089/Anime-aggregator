@@ -367,4 +367,24 @@ class GatewayClient {
     );
     return Uint8List.fromList(resp.data ?? []);
   }
+
+  Future<void> downloadUpdateAsset({
+    required String relativeOrAbsUrl,
+    required String savePath,
+    required void Function(int received, int total) onProgress,
+    CancelToken? cancelToken,
+  }) async {
+    final target = relativeOrAbsUrl.startsWith('http')
+        ? relativeOrAbsUrl
+        : '${_normalizeBase(baseUrl)}$relativeOrAbsUrl';
+    await _dio.download(
+      target,
+      savePath,
+      cancelToken: cancelToken,
+      onReceiveProgress: onProgress,
+      options: Options(
+        receiveTimeout: const Duration(minutes: 5),
+      ),
+    );
+  }
 }

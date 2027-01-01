@@ -1,14 +1,19 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/gateway_client.dart';
 import '../../core/local_prefs.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+
+const _nativeChannel = MethodChannel('anime_aggregator/privacy');
 
 class SettingsPage extends ConsumerStatefulWidget {
   const SettingsPage({super.key});
@@ -26,11 +31,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool _syncedControllers = false;
   bool _checkingUpdate = false;
   bool _pullingUpdate = false;
+  bool _downloadingUpdate = false;
+  double? _downloadProgress;
+  String _downloadStatus = '';
+  String? _downloadedApkPath;
+  CancelToken? _downloadCancelToken;
   UpdateCheckModel? _updateInfo;
   UpdatePullModel? _pullResult;
 
   @override
   void dispose() {
+    _downloadCancelToken?.cancel();
     _endpointsCtrl.dispose();
     _tokenCtrl.dispose();
     _winDirCtrl.dispose();
@@ -188,6 +199,116 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final uri = Uri.tryParse(url);
     if (uri != null) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _downloadAndInstallInApp(ReleaseAssetInfo asset) async {
+    if (_downloadingUpdate) return;
+    final isAndroid = !kIsWeb && Platform.isAndroid;
+    final isWindows = !kIsWeb && Platform.isWindows;
+    final cancelToken = CancelToken();
+
+    setState(() {
+      _downloadingUpdate = true;
+      _downloadProgress = 0.0;
+      _downloadStatus = '正在连接家里电脑网关下载 ${asset.name}...';
+      _downloadCancelToken = cancelToken;
+    });
+
+    try {
+      String savePath;
+      if (isAndroid) {
+        final dir = await _nativeChannel.invokeMethod<String>('getUpdatesDir');
+        if (dir == null || dir.isEmpty) {
+          throw Exception('无法获取应用更新缓存目录');
+        }
+        savePath = p.join(dir, asset.name);
+      } else if (isWindows) {
+        final dir = Directory(
+          p.join(ref.read(connectionProvider).config.windowsSaveDir, 'updates'),
+        );
+        await dir.create(recursive: true);
+        savePath = p.join(dir.path, asset.name);
+      } else {
+        await _openExternalUrl(asset.downloadUrl);
+        return;
+      }
+
+      final url = (asset.proxyDownloadUrl != null &&
+              asset.proxyDownloadUrl!.isNotEmpty)
+          ? asset.proxyDownloadUrl!
+          : asset.downloadUrl;
+
+      await ref.read(gatewayClientProvider).downloadUpdateAsset(
+        relativeOrAbsUrl: url,
+        savePath: savePath,
+        cancelToken: cancelToken,
+        onProgress: (received, total) {
+          if (!mounted) return;
+          final effectiveTotal = total > 0 ? total : asset.sizeBytes;
+          final ratio = effectiveTotal > 0
+              ? (received / effectiveTotal).clamp(0.0, 1.0)
+              : null;
+          final recMb = (received / (1024 * 1024)).toStringAsFixed(1);
+          final totMb = effectiveTotal > 0
+              ? (effectiveTotal / (1024 * 1024)).toStringAsFixed(1)
+              : '?';
+          setState(() {
+            _downloadProgress = ratio;
+            _downloadStatus = ratio != null
+                ? '应用内下载中: $recMb / $totMb MB (${(ratio * 100).toStringAsFixed(0)}%)'
+                : '应用内下载中: $recMb MB';
+          });
+        },
+      );
+
+      if (!mounted) return;
+      setState(() {
+        _downloadingUpdate = false;
+        _downloadProgress = 1.0;
+        _downloadedApkPath = savePath;
+        _downloadStatus = '下载完成：$savePath';
+      });
+
+      if (isAndroid) {
+        await _triggerAndroidApkInstall(savePath);
+      } else if (isWindows) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Windows 更新包已下载至: $savePath')),
+        );
+      }
+    } catch (e) {
+      if (!mounted) return;
+      final cancelled = e is DioException && e.type == DioExceptionType.cancel;
+      setState(() {
+        _downloadingUpdate = false;
+        _downloadProgress = null;
+        _downloadStatus = cancelled ? '已取消下载' : '应用内下载失败: $e';
+      });
+    }
+  }
+
+  Future<void> _triggerAndroidApkInstall(String apkPath) async {
+    try {
+      final status = await _nativeChannel.invokeMethod<String>(
+        'installApk',
+        {'path': apkPath},
+      );
+      if (!mounted) return;
+      if (status == 'PERMISSION_REQUIRED') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('请先开启「允许安装未知来源应用」权限，开启后返回点击「立即安装」即可'),
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('调起系统安装器失败: $e')),
+        );
+      }
     }
   }
 
@@ -686,13 +807,55 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       ),
                     ),
                   ],
+                  if (_downloadingUpdate || _downloadStatus.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Theme.of(context)
+                            .colorScheme
+                            .surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _downloadStatus,
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                          if (_downloadingUpdate) ...[
+                            const SizedBox(height: 6),
+                            LinearProgressIndicator(value: _downloadProgress),
+                          ],
+                          if (!_downloadingUpdate &&
+                              isAndroid &&
+                              _downloadedApkPath != null) ...[
+                            const SizedBox(height: 8),
+                            FilledButton.icon(
+                              onPressed: () => _triggerAndroidApkInstall(
+                                _downloadedApkPath!,
+                              ),
+                              icon: const Icon(Icons.install_mobile_rounded,
+                                  size: 18),
+                              label: const Text('立即调用系统安装器更新'),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
                     children: [
                       FilledButton.icon(
-                        onPressed: _checkingUpdate ? null : _checkUpdates,
+                        onPressed:
+                            (_checkingUpdate || _downloadingUpdate)
+                                ? null
+                                : _checkUpdates,
                         icon: _checkingUpdate
                             ? const SizedBox(
                                 width: 16,
@@ -704,6 +867,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       ),
                       FilledButton.tonalIcon(
                         onPressed: (_pullingUpdate ||
+                                _downloadingUpdate ||
                                 conn.probe?.reachable != true)
                             ? null
                             : _pullBackendUpdates,
@@ -714,41 +878,46 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
                             : const Icon(Icons.cloud_download_rounded),
-                        label: const Text('拉取后端最新代码 (Git Pull)'),
+                        label: const Text('拉取后端代码 (Git Pull)'),
                       ),
-                      OutlinedButton.icon(
-                        onPressed: () {
+                      Builder(
+                        builder: (_) {
                           final platform = isAndroid
                               ? 'android'
                               : (isWindows ? 'windows' : 'other');
                           final matched = _updateInfo?.assets
                               .where((a) => a.platform == platform)
                               .toList();
-                          String targetUrl;
-                          if (matched != null && matched.isNotEmpty) {
-                            final asset = matched.first;
-                            if (asset.proxyDownloadUrl != null &&
-                                asset.proxyDownloadUrl!.isNotEmpty) {
-                              final base = conn.activeEndpoint.endsWith('/')
-                                  ? conn.activeEndpoint.substring(
-                                      0, conn.activeEndpoint.length - 1)
-                                  : conn.activeEndpoint;
-                              targetUrl = '$base${asset.proxyDownloadUrl}';
-                            } else {
-                              targetUrl = asset.downloadUrl;
-                            }
-                          } else {
-                            targetUrl = _updateInfo?.latestReleaseUrl ??
-                                'https://github.com/$kGithubRepo/releases';
+                          final hasAsset =
+                              matched != null && matched.isNotEmpty;
+                          if (_downloadingUpdate) {
+                            return OutlinedButton.icon(
+                              onPressed: () => _downloadCancelToken?.cancel(),
+                              icon: const Icon(Icons.close_rounded),
+                              label: const Text('取消下载'),
+                            );
                           }
-                          _openExternalUrl(targetUrl);
+                          if (hasAsset) {
+                            return FilledButton.icon(
+                              onPressed: () =>
+                                  _downloadAndInstallInApp(matched.first),
+                              icon: const Icon(Icons.system_update_rounded),
+                              label: Text(
+                                _updateInfo?.hasClientUpdate == true
+                                    ? '应用内下载并安装 (${_updateInfo!.latestReleaseTag})'
+                                    : '应用内重新下载 (${_updateInfo!.latestReleaseTag ?? ''})',
+                              ),
+                            );
+                          }
+                          return OutlinedButton.icon(
+                            onPressed: () => _openExternalUrl(
+                              _updateInfo?.latestReleaseUrl ??
+                                  'https://github.com/$kGithubRepo/releases',
+                            ),
+                            icon: const Icon(Icons.open_in_new_rounded),
+                            label: const Text('查看 GitHub Releases'),
+                          );
                         },
-                        icon: const Icon(Icons.download_rounded),
-                        label: Text(
-                          _updateInfo?.hasClientUpdate == true
-                              ? '经网关中转下载新版 (${_updateInfo!.latestReleaseTag})'
-                              : '查看 / 下载 GitHub Release',
-                        ),
                       ),
                     ],
                   ),

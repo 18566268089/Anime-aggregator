@@ -1,0 +1,302 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import 'models.dart';
+
+class GatewayClient {
+  final String baseUrl;
+  final String apiToken;
+  late final Dio _dio;
+
+  GatewayClient({
+    required this.baseUrl,
+    required this.apiToken,
+  }) {
+    _dio = Dio(
+      BaseOptions(
+        baseUrl: _normalizeBase(baseUrl),
+        connectTimeout: const Duration(seconds: 6),
+        receiveTimeout: const Duration(seconds: 15),
+        headers: {
+          'X-API-Token': apiToken,
+          'Accept': 'application/json',
+        },
+      ),
+    );
+  }
+
+  static String _normalizeBase(String url) {
+    final trimmed = url.trim();
+    if (trimmed.endsWith('/')) {
+      return trimmed.substring(0, trimmed.length - 1);
+    }
+    return trimmed;
+  }
+
+  /// Concurrently probes candidate LAN / Tailscale endpoints and returns the fastest healthy one.
+  static Future<HealthProbeResult?> probeFastestEndpoint(
+    List<String> candidates,
+  ) async {
+    final clean = candidates
+        .map((e) => _normalizeBase(e))
+        .where((e) => e.startsWith('http://') || e.startsWith('https://'))
+        .toList();
+    if (clean.isEmpty) return null;
+
+    final results = await Future.wait(clean.map(_probeSingle));
+    final reachable = results.where((r) => r.reachable).toList()
+      ..sort((a, b) => a.latencyMs.compareTo(b.latencyMs));
+    return reachable.isNotEmpty ? reachable.first : results.first;
+  }
+
+  static Future<HealthProbeResult> _probeSingle(String endpoint) async {
+    final sw = Stopwatch()..start();
+    final dio = Dio(
+      BaseOptions(
+        baseUrl: endpoint,
+        connectTimeout: const Duration(milliseconds: 900),
+        receiveTimeout: const Duration(milliseconds: 1200),
+      ),
+    );
+    try {
+      final resp = await dio.get<Map<String, dynamic>>('/api/v1/health');
+      sw.stop();
+      final data = resp.data ?? {};
+      final ok = resp.statusCode == 200 && data['status'] == 'ok';
+      return HealthProbeResult(
+        endpoint: endpoint,
+        reachable: ok,
+        booruBridgeOk: data['booruBridgeOk'] == true,
+        latencyMs: sw.elapsedMilliseconds,
+        hardBlacklistCount: (data['hardBlacklistCount'] as num?)?.toInt() ?? 0,
+      );
+    } catch (_) {
+      sw.stop();
+      return HealthProbeResult(
+        endpoint: endpoint,
+        reachable: false,
+        booruBridgeOk: false,
+        latencyMs: sw.elapsedMilliseconds,
+        hardBlacklistCount: 0,
+      );
+    } finally {
+      dio.close();
+    }
+  }
+
+  Future<SearchResponseModel> search({
+    String query = '',
+    List<String> includeTags = const [],
+    List<String> excludeTags = const [],
+    List<String> sources = const [],
+    SafetyMode? safetyMode,
+    List<ContentRating> ratings = const [],
+    OrientationFilter orientation = OrientationFilter.any,
+    int? minWidth,
+    int? minHeight,
+    SortOrder sort = SortOrder.newest,
+    int limit = 40,
+    Map<String, String> cursors = const {},
+  }) async {
+    final payload = <String, dynamic>{
+      'query': query,
+      'includeTags': includeTags,
+      'excludeTags': excludeTags,
+      'sources': sources,
+      if (safetyMode != null) 'safetyMode': safetyMode.name,
+      'ratings': ratings.map((e) => e.name).toList(),
+      'orientation': orientation.name,
+      if (minWidth != null && minWidth > 0) 'minWidth': minWidth,
+      if (minHeight != null && minHeight > 0) 'minHeight': minHeight,
+      'sort': sort.name,
+      'limit': limit,
+      'cursors': cursors,
+    };
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/search',
+      data: payload,
+    );
+    return SearchResponseModel.fromJson(resp.data ?? {});
+  }
+
+  Future<List<TagSuggestion>> autocomplete(String query, {int limit = 12}) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return [];
+    final resp = await _dio.get<List<dynamic>>(
+      '/api/v1/tags/autocomplete',
+      queryParameters: {'q': trimmed, 'limit': limit},
+    );
+    return (resp.data ?? [])
+        .map((e) => TagSuggestion.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList();
+  }
+
+  Future<FavoritesResponseModel> listFavorites({
+    String? collection,
+    String? query,
+    SafetyMode? safetyMode,
+  }) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/favorites',
+      queryParameters: {
+        if (collection != null && collection.isNotEmpty) 'collection': collection,
+        if (query != null && query.isNotEmpty) 'q': query,
+        if (safetyMode != null) 'safetyMode': safetyMode.name,
+      },
+    );
+    return FavoritesResponseModel.fromJson(resp.data ?? {});
+  }
+
+  Future<FavoriteItem> addFavorite(
+    UnifiedPost post, {
+    String collectionName = 'default',
+  }) async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/favorites',
+      data: {
+        'post': post.toJson(),
+        'collectionName': collectionName,
+      },
+    );
+    return FavoriteItem.fromJson(resp.data ?? {});
+  }
+
+  Future<void> deleteFavorite(String uid) async {
+    await _dio.delete('/api/v1/favorites/$uid');
+  }
+
+  Future<AppSettingsModel> getSettings() async {
+    final resp = await _dio.get<Map<String, dynamic>>('/api/v1/settings');
+    return AppSettingsModel.fromJson(resp.data ?? {});
+  }
+
+  Future<AppSettingsModel> updateSettings({
+    SafetyMode? safetyMode,
+    List<String>? softBlockedTags,
+    List<Map<String, dynamic>>? sites,
+  }) async {
+    final resp = await _dio.put<Map<String, dynamic>>(
+      '/api/v1/settings',
+      data: {
+        if (safetyMode != null) 'safetyMode': safetyMode.name,
+        'softBlockedTags': ?softBlockedTags,
+        'sites': ?sites,
+      },
+    );
+    return AppSettingsModel.fromJson(resp.data ?? {});
+  }
+
+  Future<Map<String, dynamic>> clearCache() async {
+    final resp = await _dio.delete<Map<String, dynamic>>('/api/v1/cache');
+    return resp.data ?? {};
+  }
+
+  Future<UpdateCheckModel> checkUpdates({required String clientVersion}) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/updates/check',
+      queryParameters: {'clientVersion': clientVersion},
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
+    );
+    return UpdateCheckModel.fromJson(resp.data ?? {});
+  }
+
+  Future<UpdatePullModel> pullBackendUpdates() async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/updates/pull',
+      options: Options(receiveTimeout: const Duration(seconds: 40)),
+    );
+    return UpdatePullModel.fromJson(resp.data ?? {});
+  }
+
+  /// Direct fallback to public GitHub Releases API when gateway is offline.
+  static Future<UpdateCheckModel> checkGithubDirectly({
+    required String repo,
+    required String clientVersion,
+  }) async {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 6),
+        receiveTimeout: const Duration(seconds: 10),
+        headers: {'Accept': 'application/vnd.github+json'},
+      ),
+    );
+    try {
+      final resp = await dio.get<Map<String, dynamic>>(
+        'https://api.github.com/repos/$repo/releases/latest',
+      );
+      final data = resp.data ?? {};
+      final tag = data['tag_name']?.toString();
+      final assets = (data['assets'] as List<dynamic>? ?? [])
+          .map((e) {
+            final m = Map<String, dynamic>.from(e as Map);
+            final name = (m['name'] ?? '').toString();
+            final lower = name.toLowerCase();
+            final plat = lower.endsWith('.apk')
+                ? 'android'
+                : (lower.contains('windows') || lower.endsWith('.exe'))
+                    ? 'windows'
+                    : 'other';
+            return ReleaseAssetInfo(
+              name: name,
+              downloadUrl: (m['browser_download_url'] ?? '').toString(),
+              sizeBytes: (m['size'] as num?)?.toInt() ?? 0,
+              platform: plat,
+            );
+          })
+          .where((a) => a.downloadUrl.isNotEmpty)
+          .toList();
+
+      return UpdateCheckModel(
+        repo: repo,
+        repoUrl: 'https://github.com/$repo',
+        releasesUrl: 'https://github.com/$repo/releases',
+        branch: 'main',
+        gitAvailable: false,
+        behindCommits: 0,
+        hasBackendUpdate: false,
+        currentClientVersion: clientVersion,
+        latestReleaseTag: tag,
+        latestReleaseName: data['name']?.toString() ?? tag,
+        latestReleaseNotes: data['body']?.toString(),
+        latestReleaseUrl:
+            data['html_url']?.toString() ?? 'https://github.com/$repo/releases',
+        latestReleasePublishedAt: data['published_at']?.toString(),
+        hasClientUpdate:
+            tag != null && tag.replaceFirst(RegExp(r'^[vV]'), '') != clientVersion,
+        assets: assets,
+      );
+    } catch (e) {
+      return UpdateCheckModel(
+        repo: repo,
+        repoUrl: 'https://github.com/$repo',
+        releasesUrl: 'https://github.com/$repo/releases',
+        branch: 'main',
+        gitAvailable: false,
+        behindCommits: 0,
+        hasBackendUpdate: false,
+        currentClientVersion: clientVersion,
+        hasClientUpdate: false,
+        assets: const [],
+        warning: '直连 GitHub 查询失败: $e',
+      );
+    } finally {
+      dio.close();
+    }
+  }
+
+  Future<Uint8List> downloadProxyBytes(String relativeOrAbsUrl) async {
+    final target = relativeOrAbsUrl.startsWith('http')
+        ? relativeOrAbsUrl
+        : '${_normalizeBase(baseUrl)}$relativeOrAbsUrl';
+    final resp = await _dio.get<List<int>>(
+      target,
+      options: Options(
+        responseType: ResponseType.bytes,
+        receiveTimeout: const Duration(seconds: 60),
+      ),
+    );
+    return Uint8List.fromList(resp.data ?? []);
+  }
+}

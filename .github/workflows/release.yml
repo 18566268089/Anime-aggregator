@@ -1,0 +1,96 @@
+name: Build and Release Anime Aggregator
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v1.0.1)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  test-backend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install gateway dependencies & run pytest
+        working-directory: backend/gateway
+        run: |
+          pip install -r requirements.txt
+          pytest -v
+
+  build-android:
+    needs: test-backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - name: Analyze, test, and build Android APK
+        working-directory: flutter_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          APP_VER="${GITHUB_REF_NAME#v}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            APP_VER="${{ github.event.inputs.tag_name }}"
+            APP_VER="${APP_VER#v}"
+          fi
+          flutter build apk --release --dart-define="APP_VERSION=${APP_VER}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anime-aggregator-android-apk
+          path: flutter_app/build/app/outputs/flutter-apk/app-release.apk
+
+  build-windows:
+    needs: test-backend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+      - name: Build Windows Desktop release bundle
+        shell: pwsh
+        working-directory: flutter_app
+        run: |
+          flutter pub get
+          $appVer = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag_name }}".TrimStart('v') } else { "${{ github.ref_name }}".TrimStart('v') }
+          flutter build windows --release --dart-define="APP_VERSION=$appVer"
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "anime-aggregator-windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: anime-aggregator-windows-zip
+          path: flutter_app/anime-aggregator-windows-x64.zip
+
+  publish-release:
+    needs: [build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.tag_name || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            release-assets/anime-aggregator-android-apk/app-release.apk
+            release-assets/anime-aggregator-windows-zip/anime-aggregator-windows-x64.zip

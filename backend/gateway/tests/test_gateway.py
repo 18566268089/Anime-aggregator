@@ -1,0 +1,336 @@
+from __future__ import annotations
+
+import io
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import httpx
+import pytest
+from PIL import Image
+
+from app.core.config import Settings
+from app.core.schemas import ContentRating, SafetyMode, UnifiedPost
+from app.core.security import sign_proxy_params
+from app.main import create_app
+from app.services.aggregator import apply_danbooru_two_tag_strategy
+from app.services.content_filter import (
+    HARD_BLACKLIST,
+    contains_hard_blacklisted_tags,
+    is_hard_blacklisted_tag,
+)
+from app.services.dedup import deduplicate_posts
+from app.services.image_proxy import convert_to_webp_thumbnail, validate_proxy_target_url
+from app.services.updater import is_newer_version, parse_semver_tuple
+
+
+def _make_post(
+    *,
+    uid: str,
+    source: str = "danbooru",
+    rating: ContentRating = ContentRating.general,
+    tags: Optional[List[str]] = None,
+    md5: Optional[str] = None,
+    width: int = 1200,
+    height: int = 1600,
+    score: int = 10,
+) -> UnifiedPost:
+    native_id = uid.split(":")[-1]
+    return UnifiedPost(
+        uid=uid,
+        source=source,
+        native_id=native_id,
+        post_url=f"https://danbooru.donmai.us/posts/{native_id}",
+        rating=rating,
+        width=width,
+        height=height,
+        file_ext="jpg",
+        md5=md5,
+        thumb_url=f"https://cdn.donmai.us/preview/{native_id}.jpg",
+        sample_url=f"https://cdn.donmai.us/sample/{native_id}.jpg",
+        original_url=f"https://cdn.donmai.us/original/{native_id}.jpg",
+        tags=tags if tags is not None else ["1girl", "hatsune_miku"],
+        artists=["test_artist"],
+        score=score,
+        created_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
+    )
+
+
+def test_hard_blacklist_matching_and_no_false_positives():
+    assert len(HARD_BLACKLIST) >= 20
+    assert is_hard_blacklisted_tag("loli") is True
+    assert is_hard_blacklisted_tag("cat_loli") is True
+    assert is_hard_blacklisted_tag("SHOTA_boy") is True
+    assert is_hard_blacklisted_tag("guro") is True
+    assert is_hard_blacklisted_tag("deepfake") is True
+    # Must NOT produce false positives on normal anime tags like lollipop
+    assert is_hard_blacklisted_tag("lollipop") is False
+    assert is_hard_blacklisted_tag("hatsune_miku") is False
+    assert contains_hard_blacklisted_tags(["1girl", "lollipop", "blue_hair"]) is False
+    assert contains_hard_blacklisted_tags(["1girl", "guro"]) is True
+
+
+def test_danbooru_two_tag_strategy():
+    upstream, remaining, excludes = apply_danbooru_two_tag_strategy(
+        include_tags=["1girl", "hatsune_miku", "white_thighhighs", "highres"],
+        exclude_tags=["monochrome"],
+        safety_mode=SafetyMode.nsfw,
+        has_credentials=False,
+    )
+    assert len(upstream) == 2
+    # Should prioritize selective tags over generic 1girl/highres
+    assert "hatsune_miku" in upstream
+    assert "white_thighhighs" in upstream
+    assert set(remaining) == {"1girl", "highres"}
+    assert excludes == ["monochrome"]
+
+    # In SFW mode, reserves 1 slot for rating:general
+    up_sfw, rem_sfw, _ = apply_danbooru_two_tag_strategy(
+        include_tags=["hatsune_miku", "twintails"],
+        exclude_tags=[],
+        safety_mode=SafetyMode.sfw,
+        has_credentials=False,
+    )
+    assert "rating:general" in up_sfw
+    assert len(up_sfw) == 2
+    assert len(rem_sfw) == 1
+
+
+def test_md5_dedup_keeps_higher_res_and_merges_alt_sources():
+    p_low = _make_post(
+        uid="gelbooru:100",
+        source="gelbooru",
+        md5="abc123def",
+        width=800,
+        height=600,
+        tags=["1girl", "tag_from_gel"],
+    )
+    p_high = _make_post(
+        uid="danbooru:200",
+        source="danbooru",
+        md5="ABC123DEF",
+        width=2400,
+        height=1800,
+        tags=["1girl", "tag_from_dan"],
+    )
+    deduped, merged = deduplicate_posts([p_low, p_high])
+    assert len(deduped) == 1
+    assert merged == 1
+    winner = deduped[0]
+    assert winner.uid == "danbooru:200"
+    assert len(winner.alt_sources) == 1
+    assert winner.alt_sources[0].source == "gelbooru"
+    assert "tag_from_gel" in winner.tags
+    assert "tag_from_dan" in winner.tags
+
+
+def test_proxy_ssrf_guard_and_webp_conversion():
+    # Allowed image domains
+    assert validate_proxy_target_url("https://cdn.donmai.us/sample/abc.jpg").startswith("https://")
+    assert validate_proxy_target_url("https://w.wallhaven.cc/full/xx/wallhaven-1.png").startswith("https://")
+
+    # Blocked SSRF targets
+    for bad in [
+        "http://127.0.0.1:8000/api/v1/settings",
+        "http://localhost:3100/health",
+        "http://192.168.1.1/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "file:///etc/passwd",
+        "https://evil.example.com/image.jpg",
+    ]:
+        with pytest.raises(ValueError):
+            validate_proxy_target_url(bad)
+
+    # WebP thumbnail conversion
+    buf = io.BytesIO()
+    Image.new("RGB", (1200, 900), color=(40, 120, 220)).save(buf, format="PNG")
+    webp_data = convert_to_webp_thumbnail(buf.getvalue(), max_edge=400)
+    with Image.open(io.BytesIO(webp_data)) as out_img:
+        assert out_img.format == "WEBP"
+        assert max(out_img.size) == 400
+
+
+@pytest.mark.asyncio
+async def test_gateway_api_safety_auth_favorites_and_search(tmp_path: Path):
+    test_settings = Settings(
+        api_token="test-secret-token",
+        sqlite_db_path=str(tmp_path / "test.db"),
+        image_cache_dir=str(tmp_path / "cache"),
+        booru_bridge_url="http://127.0.0.1:39999",
+    )
+    app = create_app(test_settings)
+
+    # Mock upstream responses for deterministic testing
+    async def fake_search_site(**kwargs) -> Tuple[List[UnifiedPost], Optional[str]]:
+        site = kwargs["site"]
+        posts = [
+            _make_post(
+                uid=f"{site}:1",
+                source=site,
+                rating=ContentRating.general,
+                tags=["1girl", "hatsune_miku", "twintails"],
+                md5="md5_safe_001",
+                width=1920,
+                height=1080,
+            ),
+            _make_post(
+                uid=f"{site}:2",
+                source=site,
+                rating=ContentRating.explicit,
+                tags=["1girl", "hatsune_miku", "nsfw"],
+                md5="md5_nsfw_002",
+                width=1600,
+                height=2400,
+            ),
+            _make_post(
+                uid=f"{site}:3",
+                source=site,
+                rating=ContentRating.explicit,
+                tags=["1girl", "loli", "hatsune_miku"],
+                md5="md5_hard_003",
+            ),
+            _make_post(
+                uid=f"{site}:4",
+                source=site,
+                rating=ContentRating.general,
+                tags=["1girl", "guro", "hatsune_miku"],
+                md5="md5_hard_004",
+            ),
+        ]
+        return posts, "2"
+
+    async def fake_wallhaven(**kwargs):
+        return [], None
+
+    async with app.router.lifespan_context(app):
+        container = app.state.container
+        container.booru_client.search_site = fake_search_site
+        container.wallhaven.search = fake_wallhaven
+
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. Health endpoint works without auth
+            h = await client.get("/api/v1/health")
+            assert h.status_code == 200
+            assert h.json()["status"] == "ok"
+
+            # 2. Protected endpoints reject missing/wrong token
+            unauth = await client.get("/api/v1/settings")
+            assert unauth.status_code == 401
+            wrong = await client.get("/api/v1/settings", headers={"X-API-Token": "wrong"})
+            assert wrong.status_code == 401
+
+            headers = {"X-API-Token": "test-secret-token"}
+
+            # 3. Default safety mode is SFW; hard blacklist is always enforced
+            s_resp = await client.get("/api/v1/settings", headers=headers)
+            assert s_resp.status_code == 200
+            s_data = s_resp.json()
+            assert s_data["safetyMode"] == "sfw"
+            assert s_data["hardBlacklistEnforced"] is True
+
+            # 4. SFW Search: must physically exclude explicit AND hard-blacklisted posts, AND resolve Chinese alias "初音未来"
+            res_sfw = await client.post(
+                "/api/v1/search",
+                headers=headers,
+                json={"query": "初音未来", "sources": ["danbooru", "rule34"]},
+            )
+            assert res_sfw.status_code == 200
+            body_sfw = res_sfw.json()
+            assert body_sfw["appliedSafetyMode"] == "sfw"
+            # rule34 is nsfw_only, so only danbooru:1 (general) should appear!
+            assert len(body_sfw["items"]) == 1
+            assert body_sfw["items"][0]["uid"] == "danbooru:1"
+            assert body_sfw["items"][0]["rating"] == "general"
+            assert body_sfw["items"][0]["thumbUrl"].startswith("/api/v1/proxy/image?")
+
+            # 5. NSFW Search: allows explicit (danbooru:2) and general (danbooru:1), but STILL blocks hard blacklist (3 & 4)
+            res_nsfw = await client.post(
+                "/api/v1/search",
+                headers=headers,
+                json={"query": "hatsune_miku", "sources": ["danbooru"], "safetyMode": "nsfw"},
+            )
+            assert res_nsfw.status_code == 200
+            uids_nsfw = {item["uid"] for item in res_nsfw.json()["items"]}
+            assert uids_nsfw == {"danbooru:1", "danbooru:2"}
+
+            # 6. Querying a hard-blacklisted tag directly returns empty + warning
+            res_hard_q = await client.post(
+                "/api/v1/search",
+                headers=headers,
+                json={"query": "loli", "sources": ["danbooru"], "safetyMode": "nsfw"},
+            )
+            assert res_hard_q.status_code == 200
+            assert res_hard_q.json()["items"] == []
+            assert any(w["code"] == "hard_blacklist_rejected" for w in res_hard_q.json()["warnings"])
+
+            # 7. Soft blacklist update cannot disable hard blacklist
+            upd = await client.put(
+                "/api/v1/settings",
+                headers=headers,
+                json={"softBlockedTags": ["monochrome", "loli"], "safetyMode": "mixed"},
+            )
+            assert upd.status_code == 200
+            assert upd.json()["safetyMode"] == "mixed"
+            assert upd.json()["softBlockedTags"] == ["monochrome"]  # loli stays in hard level, not soft
+
+            # 8. Chinese tag autocomplete works via local tag_aliases
+            ac = await client.get("/api/v1/tags/autocomplete?q=初音", headers=headers)
+            assert ac.status_code == 200
+            assert any(item["tag"] == "hatsune_miku" for item in ac.json())
+
+            # 9. Favorites CRUD + SFW isolation on favorites + hard-blacklist rejection
+            fav_ok = await client.post(
+                "/api/v1/favorites",
+                headers=headers,
+                json={"post": body_sfw["items"][0], "collectionName": "miku"},
+            )
+            assert fav_ok.status_code == 201
+
+            # Explicit favorite saved, then hidden when listing in SFW mode
+            explicit_post = _make_post(uid="danbooru:99", rating=ContentRating.explicit, tags=["1girl"])
+            fav_exp = await client.post(
+                "/api/v1/favorites",
+                headers=headers,
+                json={"post": explicit_post.model_dump(by_alias=True, mode="json"), "collectionName": "r18"},
+            )
+            assert fav_exp.status_code == 201
+
+            favs_sfw = await client.get("/api/v1/favorites?safetyMode=sfw", headers=headers)
+            assert favs_sfw.status_code == 200
+            assert favs_sfw.json()["total"] == 1
+            assert favs_sfw.json()["items"][0]["uid"] == "danbooru:1"
+
+            favs_nsfw = await client.get("/api/v1/favorites?safetyMode=nsfw", headers=headers)
+            assert favs_nsfw.json()["total"] == 2
+
+            # Hard-blacklisted post cannot be favorited
+            hard_post = _make_post(uid="danbooru:666", rating=ContentRating.explicit, tags=["1girl", "guro"])
+            fav_bad = await client.post(
+                "/api/v1/favorites",
+                headers=headers,
+                json={"post": hard_post.model_dump(by_alias=True, mode="json")},
+            )
+            assert fav_bad.status_code == 403
+
+            # Delete favorite
+            del_resp = await client.delete("/api/v1/favorites/danbooru:1", headers=headers)
+            assert del_resp.status_code == 200
+            assert del_resp.json()["deleted"] is True
+
+            # 10. Proxy endpoint rejects unauthorized and SSRF URLs even with valid signature
+            bad_url = "http://127.0.0.1:8000/api/v1/health"
+            bad_sig = sign_proxy_params(bad_url, "danbooru", "thumb", "test-secret-token")
+            ssrf_resp = await client.get(
+                f"/api/v1/proxy/image?url={bad_url}&source=danbooru&kind=thumb&sig={bad_sig}"
+            )
+            assert ssrf_resp.status_code == 400
+
+
+def test_semver_comparison_for_github_updates():
+    assert parse_semver_tuple("v1.2.3") == (1, 2, 3)
+    assert parse_semver_tuple("1.0.0+1") == (1, 0, 0)
+    assert is_newer_version("v1.0.1", "1.0.0") is True
+    assert is_newer_version("v1.0.0", "1.0.0") is False
+    assert is_newer_version("v0.9.9", "1.0.0") is False
+    assert is_newer_version("v2.0.0", "1.9.5") is True

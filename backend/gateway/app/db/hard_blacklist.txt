@@ -1,0 +1,59 @@
+# Immutable Global Hard Blacklist (Compliance & Safety Baseline)
+# Lines starting with # are comments. This list is ALWAYS enforced in backend code
+# across all safety modes (sfw, mixed, nsfw) and cannot be disabled via API or UI.
+
+# Underage / minor-appearing sexual content
+loli
+lolicon
+shota
+shotacon
+cub
+toddlercon
+toddler
+infant
+baby
+child
+children
+underage
+preteen
+kindergarten
+cp
+pedophilia
+pedo
+child_porn
+young_girl
+young_boy
+
+# Bestiality / zoophilia
+bestiality
+zoophilia
+feral
+beast
+
+# Real-person non-consensual / deepfake
+deepfake
+deepfakes
+real_life_deepfake
+celeb_fake
+nonconsensual_deepfake
+revenge_porn
+
+# Extreme gore / snuff / severe violence
+guro
+gore
+snuff
+necrophilia
+necro
+scat
+beheading
+decapitation
+dismemberment
+amputation_gore
+cannibalism
+torture
+rape
+noncon
+non-consensual
+ryona
+mutilation
+disembowelment

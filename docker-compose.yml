@@ -1,0 +1,33 @@
+services:
+  booru-bridge:
+    build:
+      context: ./backend/booru-bridge
+    restart: unless-stopped
+    environment:
+      - BOORU_BRIDGE_HOST=0.0.0.0
+      - BOORU_BRIDGE_PORT=3100
+      - HTTP_PROXY=${HTTP_PROXY:-}
+      - HTTPS_PROXY=${HTTPS_PROXY:-}
+      - E621_USER_AGENT=${E621_USER_AGENT:-AnimeAggregator/0.1 (personal-self-hosted)}
+    expose:
+      - "3100"
+
+  gateway:
+    build:
+      context: ./backend/gateway
+    restart: unless-stopped
+    depends_on:
+      - booru-bridge
+    ports:
+      - "${GATEWAY_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      - GATEWAY_HOST=0.0.0.0
+      - GATEWAY_PORT=8000
+      - BOORU_BRIDGE_URL=http://booru-bridge:3100
+      - SQLITE_DB_PATH=/data/db/aggregator.db
+      - IMAGE_CACHE_DIR=/data/cache
+    volumes:
+      - ./data:/data
+      - ./backend/gateway/models_onnx:/app/models_onnx

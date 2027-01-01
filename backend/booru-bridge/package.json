@@ -1,0 +1,16 @@
+{
+  "name": "anime-aggregator-booru-bridge",
+  "version": "0.1.0",
+  "description": "Lightweight Node.js bridge wrapping AtoraSuunva/booru and Booru protocol adapters",
+  "private": true,
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "booru": "^2.6.3",
+    "express": "^4.21.1",
+    "undici": "^7.5.0"
+  }
+}

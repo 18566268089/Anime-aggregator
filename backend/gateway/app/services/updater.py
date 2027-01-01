@@ -160,29 +160,36 @@ class UpdaterService:
         remote_msg: Optional[str] = None
         behind_commits = 0
 
+        git_task = None
         if (self.repo_root / ".git").exists() and _find_git_executable():
             rc, out, _ = await self._run_git("rev-parse", "--short", "HEAD")
             if rc == 0 and out:
                 git_available = True
                 current_commit = out
-                # Try git fetch to count exact commits behind
-                frc, _, ferr = await self._run_git("fetch", "origin", branch, "--quiet", timeout=15.0)
-                if frc == 0:
-                    _, r_sha, _ = await self._run_git("rev-parse", "--short", f"origin/{branch}")
-                    if r_sha:
-                        remote_commit = r_sha
-                    _, r_msg, _ = await self._run_git("log", "-1", "--pretty=%s", f"origin/{branch}")
-                    if r_msg:
-                        remote_msg = r_msg
-                    crc, cnt_out, _ = await self._run_git(
-                        "rev-list", "--count", f"HEAD..origin/{branch}"
-                    )
-                    if crc == 0 and cnt_out.isdigit():
-                        behind_commits = int(cnt_out)
-                elif ferr:
-                    warnings.append(f"git fetch 警告: {ferr.splitlines()[0]}")
+                git_task = asyncio.create_task(
+                    self._run_git("fetch", "origin", branch, "--quiet", timeout=12.0)
+                )
 
-        release_data, rel_warn = await self._fetch_github_latest_release()
+        release_task = asyncio.create_task(self._fetch_github_latest_release())
+
+        if git_task is not None:
+            frc, _, ferr = await git_task
+            if frc == 0:
+                _, r_sha, _ = await self._run_git("rev-parse", "--short", f"origin/{branch}")
+                if r_sha:
+                    remote_commit = r_sha
+                _, r_msg, _ = await self._run_git("log", "-1", "--pretty=%s", f"origin/{branch}")
+                if r_msg:
+                    remote_msg = r_msg
+                crc, cnt_out, _ = await self._run_git(
+                    "rev-list", "--count", f"HEAD..origin/{branch}"
+                )
+                if crc == 0 and cnt_out.isdigit():
+                    behind_commits = int(cnt_out)
+            elif ferr:
+                warnings.append(f"git fetch 警告: {ferr.splitlines()[0]}")
+
+        release_data, rel_warn = await release_task
         if rel_warn:
             warnings.append(rel_warn)
 

@@ -56,8 +56,8 @@ class GatewayClient {
     final dio = Dio(
       BaseOptions(
         baseUrl: endpoint,
-        connectTimeout: const Duration(milliseconds: 900),
-        receiveTimeout: const Duration(milliseconds: 1200),
+        connectTimeout: const Duration(milliseconds: 2500),
+        receiveTimeout: const Duration(milliseconds: 3000),
       ),
     );
     try {

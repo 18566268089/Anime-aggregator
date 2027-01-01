@@ -26,7 +26,7 @@ jobs:
         working-directory: backend/gateway
         run: |
           pip install -r requirements.txt
-          pytest -v
+          python -m pytest -v
 
   build-android:
     needs: test-backend
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
       - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'

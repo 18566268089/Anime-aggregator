@@ -132,13 +132,13 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _pullResult = null;
     });
     try {
-      final conn = ref.read(connectionProvider);
       UpdateCheckModel info;
-      if (conn.probe?.reachable == true) {
+      try {
+        // Always try gateway first (works over Tailscale even when phone cannot reach GitHub directly)
         info = await ref
             .read(gatewayClientProvider)
             .checkUpdates(clientVersion: kAppVersion);
-      } else {
+      } catch (_) {
         info = await GatewayClient.checkGithubDirectly(
           repo: kGithubRepo,
           clientVersion: kAppVersion,

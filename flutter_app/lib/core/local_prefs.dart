@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.0.1',
+  defaultValue: '2.0.2',
 );
 const String kGithubRepo = String.fromEnvironment(
   'GITHUB_REPO',

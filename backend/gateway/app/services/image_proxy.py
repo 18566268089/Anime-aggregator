@@ -140,13 +140,13 @@ class ImageProxyService:
         self._inflight: Dict[str, asyncio.Future[Tuple[bytes, str]]] = {}
         self._prewarm_sem = asyncio.Semaphore(8)
 
-        # Persistent HTTP/2 connection pool
+        # Persistent HTTP/1.1 keep-alive connection pool (avoids HTTP/2 tunnel resets through local HTTP proxy on Windows)
         self._httpx_client = httpx.AsyncClient(
             proxy=settings.effective_proxy,
-            http2=True,
+            http2=False,
             follow_redirects=True,
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
-            timeout=httpx.Timeout(12.0, connect=4.0),
+            timeout=httpx.Timeout(10.0, connect=4.0),
         )
         # Lazy-initialized persistent curl_cffi TLS session (connection-pooled!)
         self._curl_session = None

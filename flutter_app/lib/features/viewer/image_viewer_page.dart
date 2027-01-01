@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/file_saver.dart';
+import '../../core/image_cache.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
 
@@ -166,6 +167,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                         child: Center(
                           child: CachedNetworkImage(
                             imageUrl: imgUrl,
+                            cacheManager: GatewayImageCacheManager.instance,
                             httpHeaders: {'X-API-Token': conn.config.apiToken},
                             fit: BoxFit.contain,
                             progressIndicatorBuilder: (_, _, prog) => Center(

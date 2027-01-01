@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../core/image_cache.dart';
 import '../../core/models.dart';
 
 class PostCard extends StatefulWidget {
@@ -44,6 +45,7 @@ class PostCard extends StatefulWidget {
 class _PostCardState extends State<PostCard> {
   bool _tempRevealed = false;
   bool _hovered = false;
+  int _retryAttempt = 0;
 
   bool get _isBlurred =>
       widget.safetyMode == SafetyMode.mixed &&
@@ -257,7 +259,9 @@ class _PostCardState extends State<PostCard> {
               fit: StackFit.expand,
               children: [
                 CachedNetworkImage(
+                  key: ValueKey('${widget.post.uid}_$_retryAttempt'),
                   imageUrl: thumbUrl,
+                  cacheManager: GatewayImageCacheManager.instance,
                   httpHeaders: {'X-API-Token': widget.apiToken},
                   memCacheWidth: 480,
                   fit: BoxFit.cover,
@@ -272,10 +276,41 @@ class _PostCardState extends State<PostCard> {
                       ),
                     ),
                   ),
-                  errorWidget: (_, _, _) => Container(
+                  errorWidget: (_, _, err) => Container(
                     color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    child: const Center(
-                      child: Icon(Icons.broken_image_outlined, size: 28),
+                    padding: const EdgeInsets.all(8),
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const Icon(Icons.wifi_off_rounded, size: 24),
+                        const SizedBox(height: 4),
+                        Text(
+                          err.toString().contains('Timeout')
+                              ? '加载超时'
+                              : '加载失败',
+                          style: const TextStyle(fontSize: 11),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 4),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 2,
+                            ),
+                          ),
+                          onPressed: () async {
+                            await GatewayImageCacheManager.instance
+                                .removeFile(thumbUrl);
+                            if (mounted) {
+                              setState(() => _retryAttempt++);
+                            }
+                          },
+                          icon: const Icon(Icons.refresh_rounded, size: 14),
+                          label: const Text('重试', style: TextStyle(fontSize: 11)),
+                        ),
+                      ],
                     ),
                   ),
                 ),

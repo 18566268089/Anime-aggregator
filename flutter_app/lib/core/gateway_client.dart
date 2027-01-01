@@ -35,20 +35,44 @@ class GatewayClient {
     return trimmed;
   }
 
-  /// Concurrently probes candidate LAN / Tailscale endpoints and returns the fastest healthy one.
-  static Future<HealthProbeResult?> probeFastestEndpoint(
+  static Future<List<HealthProbeResult>> probeAllEndpoints(
     List<String> candidates,
   ) async {
     final clean = candidates
         .map((e) => _normalizeBase(e))
         .where((e) => e.startsWith('http://') || e.startsWith('https://'))
         .toList();
-    if (clean.isEmpty) return null;
+    if (clean.isEmpty) return const [];
+    return Future.wait(clean.map(_probeSingle));
+  }
 
-    final results = await Future.wait(clean.map(_probeSingle));
+  /// Concurrently probes candidate LAN / Tailscale endpoints and returns the fastest healthy one.
+  static Future<HealthProbeResult?> probeFastestEndpoint(
+    List<String> candidates,
+  ) async {
+    final results = await probeAllEndpoints(candidates);
+    if (results.isEmpty) return null;
     final reachable = results.where((r) => r.reachable).toList()
       ..sort((a, b) => a.latencyMs.compareTo(b.latencyMs));
     return reachable.isNotEmpty ? reachable.first : results.first;
+  }
+
+  static String _friendlyDioError(Object e) {
+    if (e is DioException) {
+      switch (e.type) {
+        case DioExceptionType.connectionTimeout:
+          return '连接超时（检查 Wi-Fi 网段或 Tailscale 是否开启）';
+        case DioExceptionType.receiveTimeout:
+          return '响应超时（网关处理过慢或链路丢包）';
+        case DioExceptionType.connectionError:
+          return '无法连接（网关未启动、防火墙拦截或网络不通）';
+        case DioExceptionType.badResponse:
+          return 'HTTP ${e.response?.statusCode ?? 'error'}';
+        default:
+          return e.message ?? e.type.name;
+      }
+    }
+    return e.toString();
   }
 
   static Future<HealthProbeResult> _probeSingle(String endpoint) async {
@@ -71,8 +95,9 @@ class GatewayClient {
         booruBridgeOk: data['booruBridgeOk'] == true,
         latencyMs: sw.elapsedMilliseconds,
         hardBlacklistCount: (data['hardBlacklistCount'] as num?)?.toInt() ?? 0,
+        errorMessage: ok ? null : 'HTTP ${resp.statusCode}',
       );
-    } catch (_) {
+    } catch (e) {
       sw.stop();
       return HealthProbeResult(
         endpoint: endpoint,
@@ -80,6 +105,7 @@ class GatewayClient {
         booruBridgeOk: false,
         latencyMs: sw.elapsedMilliseconds,
         hardBlacklistCount: 0,
+        errorMessage: _friendlyDioError(e),
       );
     } finally {
       dio.close();
@@ -191,6 +217,48 @@ class GatewayClient {
   Future<Map<String, dynamic>> clearCache() async {
     final resp = await _dio.delete<Map<String, dynamic>>('/api/v1/cache');
     return resp.data ?? {};
+  }
+
+  Future<DiagnosticsModel> runDiagnostics() async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/diagnostics',
+      options: Options(receiveTimeout: const Duration(seconds: 15)),
+    );
+    return DiagnosticsModel.fromJson(resp.data ?? {});
+  }
+
+  Future<ImageProxyCheckResult> testImageProxy(String relativeOrAbsUrl) async {
+    final sw = Stopwatch()..start();
+    final target = relativeOrAbsUrl.startsWith('http')
+        ? relativeOrAbsUrl
+        : '${_normalizeBase(baseUrl)}$relativeOrAbsUrl';
+    try {
+      final resp = await _dio.get<List<int>>(
+        target,
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(seconds: 12),
+        ),
+      );
+      sw.stop();
+      final bytes = resp.data?.length ?? 0;
+      return ImageProxyCheckResult(
+        ok: resp.statusCode == 200 && bytes > 0,
+        latencyMs: sw.elapsedMilliseconds,
+        statusCode: resp.statusCode ?? 0,
+        bytes: bytes,
+        cacheStatus: resp.headers.value('x-image-cache'),
+      );
+    } catch (e) {
+      sw.stop();
+      return ImageProxyCheckResult(
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        statusCode: 0,
+        bytes: 0,
+        errorMessage: _friendlyDioError(e),
+      );
+    }
   }
 
   Future<UpdateCheckModel> checkUpdates({required String clientVersion}) async {

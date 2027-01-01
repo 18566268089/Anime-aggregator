@@ -210,3 +210,24 @@ class UpdatePullResponse(CamelModel):
     output: str = ""
     restart_required: bool = False
     deps_changed: bool = False
+
+
+class SiteDiagnosticItem(CamelModel):
+    site_key: str
+    display_name: str
+    enabled: bool
+    ok: bool
+    latency_ms: int = 0
+    item_count: int = 0
+    status_note: str = ""
+
+
+class DiagnosticsResponse(CamelModel):
+    gateway_ok: bool = True
+    gateway_version: str
+    booru_bridge_ok: bool = False
+    proxy_configured: Optional[str] = None
+    proxy_reachable: Optional[bool] = None
+    safety_mode: SafetyMode
+    sample_thumb_url: Optional[str] = None
+    sites: List[SiteDiagnosticItem] = Field(default_factory=list)

@@ -362,10 +362,14 @@ class SearchNotifier extends StateNotifier<SearchState> {
     );
   }
 
-  Future<void> executeSearch({String? queryOverride}) async {
+  Future<void> executeSearch({
+    String? queryOverride,
+    bool clearExisting = false,
+  }) async {
     final q = queryOverride ?? state.rawQuery;
     state = state.copyWith(
       rawQuery: q,
+      items: clearExisting ? const [] : state.items,
       loading: true,
       clearError: true,
       nextCursors: {},

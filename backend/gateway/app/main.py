@@ -12,6 +12,7 @@ from app.adapters.booru_client import BooruBridgeClient
 from app.adapters.wallhaven_adapter import WallhavenAdapter
 from app.core.config import Settings, get_settings
 from app.core.schemas import (
+    DiagnosticsResponse,
     FavoriteCreateRequest,
     FavoriteItem,
     FavoritesResponse,
@@ -20,6 +21,7 @@ from app.core.schemas import (
     SearchResponse,
     SettingsResponse,
     SettingsUpdateRequest,
+    SiteDiagnosticItem,
     TagSuggestion,
     UpdateCheckResponse,
     UpdatePullResponse,
@@ -118,6 +120,110 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             "booruBridgeOk": bridge_ok,
             "hardBlacklistCount": len(HARD_BLACKLIST),
         }
+
+    @app.get("/api/v1/diagnostics", response_model=DiagnosticsResponse)
+    async def run_diagnostics(
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+        s: Settings = Depends(get_app_settings),
+    ) -> DiagnosticsResponse:
+        import asyncio
+        import socket
+        from urllib.parse import urlparse
+
+        bridge_ok = False
+        try:
+            b_info = await c.booru_client.health()
+            bridge_ok = b_info.get("status") == "ok"
+        except Exception:
+            bridge_ok = False
+
+        proxy_url = s.effective_proxy
+        proxy_ok: Optional[bool] = None
+        if proxy_url:
+            try:
+                p = urlparse(proxy_url)
+                host = p.hostname or "127.0.0.1"
+                port = p.port or 7890
+                with socket.create_connection((host, port), timeout=1.5):
+                    proxy_ok = True
+            except Exception:
+                proxy_ok = False
+
+        safety_mode = await c.db.get_safety_mode()
+        site_map = await c.db.get_site_runtime_map()
+
+        async def _probe_site(sk: str, cfg: Dict[str, Any]):
+            meta = cfg["meta"]
+            if not cfg["enabled"]:
+                return (
+                    SiteDiagnosticItem(
+                        site_key=sk,
+                        display_name=meta.display_name,
+                        enabled=False,
+                        ok=True,
+                        status_note="未启用",
+                    ),
+                    None,
+                )
+            t0 = time.perf_counter()
+            _, posts, _, warn = await c.aggregator._query_single_source(
+                site_key=sk,
+                runtime_cfg=cfg,
+                include_tags=[],
+                exclude_tags=[],
+                safety_mode=SafetyMode.sfw if not meta.nsfw_only else SafetyMode.nsfw,
+                requested_ratings=[],
+                page=1,
+                per_source_limit=3,
+            )
+            ms = int((time.perf_counter() - t0) * 1000)
+            thumb_sample = None
+            if posts:
+                thumb_sample = c.aggregator._make_proxy_url(posts[0].thumb_url, posts[0].source, "thumb")
+            if warn:
+                return (
+                    SiteDiagnosticItem(
+                        site_key=sk,
+                        display_name=meta.display_name,
+                        enabled=True,
+                        ok=False,
+                        latency_ms=ms,
+                        item_count=len(posts),
+                        status_note=f"{warn.code}: {warn.message}",
+                    ),
+                    thumb_sample,
+                )
+            return (
+                SiteDiagnosticItem(
+                    site_key=sk,
+                    display_name=meta.display_name,
+                    enabled=True,
+                    ok=len(posts) > 0,
+                    latency_ms=ms,
+                    item_count=len(posts),
+                    status_note="正常" if posts else "返回空列表（可能需要 API Key）",
+                ),
+                thumb_sample,
+            )
+
+        results = await asyncio.gather(
+            *[_probe_site(sk, cfg) for sk, cfg in site_map.items()],
+            return_exceptions=False,
+        )
+        site_items = [r[0] for r in results]
+        sample_thumb = next((r[1] for r in results if r[1]), None)
+
+        return DiagnosticsResponse(
+            gateway_ok=True,
+            gateway_version=s.app_version,
+            booru_bridge_ok=bridge_ok,
+            proxy_configured=proxy_url,
+            proxy_reachable=proxy_ok,
+            safety_mode=safety_mode,
+            sample_thumb_url=sample_thumb,
+            sites=site_items,
+        )
 
     @app.post("/api/v1/search", response_model=SearchResponse)
     async def search_posts(

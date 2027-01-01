@@ -472,6 +472,7 @@ class HealthProbeResult {
   final bool booruBridgeOk;
   final int latencyMs;
   final int hardBlacklistCount;
+  final String? errorMessage;
 
   const HealthProbeResult({
     required this.endpoint,
@@ -479,6 +480,96 @@ class HealthProbeResult {
     required this.booruBridgeOk,
     required this.latencyMs,
     required this.hardBlacklistCount,
+    this.errorMessage,
+  });
+}
+
+class SiteDiagnosticItem {
+  final String siteKey;
+  final String displayName;
+  final bool enabled;
+  final bool ok;
+  final int latencyMs;
+  final int itemCount;
+  final String statusNote;
+
+  const SiteDiagnosticItem({
+    required this.siteKey,
+    required this.displayName,
+    required this.enabled,
+    required this.ok,
+    required this.latencyMs,
+    required this.itemCount,
+    required this.statusNote,
+  });
+
+  factory SiteDiagnosticItem.fromJson(Map<String, dynamic> json) =>
+      SiteDiagnosticItem(
+        siteKey: (json['siteKey'] ?? '').toString(),
+        displayName: (json['displayName'] ?? '').toString(),
+        enabled: json['enabled'] == true,
+        ok: json['ok'] == true,
+        latencyMs: (json['latencyMs'] as num?)?.toInt() ?? 0,
+        itemCount: (json['itemCount'] as num?)?.toInt() ?? 0,
+        statusNote: (json['statusNote'] ?? '').toString(),
+      );
+}
+
+class DiagnosticsModel {
+  final bool gatewayOk;
+  final String gatewayVersion;
+  final bool booruBridgeOk;
+  final String? proxyConfigured;
+  final bool? proxyReachable;
+  final SafetyMode safetyMode;
+  final String? sampleThumbUrl;
+  final List<SiteDiagnosticItem> sites;
+
+  const DiagnosticsModel({
+    required this.gatewayOk,
+    required this.gatewayVersion,
+    required this.booruBridgeOk,
+    this.proxyConfigured,
+    this.proxyReachable,
+    required this.safetyMode,
+    this.sampleThumbUrl,
+    required this.sites,
+  });
+
+  factory DiagnosticsModel.fromJson(Map<String, dynamic> json) =>
+      DiagnosticsModel(
+        gatewayOk: json['gatewayOk'] == true,
+        gatewayVersion: (json['gatewayVersion'] ?? '').toString(),
+        booruBridgeOk: json['booruBridgeOk'] == true,
+        proxyConfigured: json['proxyConfigured']?.toString(),
+        proxyReachable: json['proxyReachable'] as bool?,
+        safetyMode: SafetyMode.fromString(json['safetyMode']?.toString()),
+        sampleThumbUrl: json['sampleThumbUrl']?.toString(),
+        sites: (json['sites'] as List<dynamic>? ?? [])
+            .map(
+              (e) => SiteDiagnosticItem.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
+            .toList(),
+      );
+}
+
+class ImageProxyCheckResult {
+  final bool ok;
+  final int latencyMs;
+  final int statusCode;
+  final int bytes;
+  final String? cacheStatus;
+  final String? errorMessage;
+
+  const ImageProxyCheckResult({
+    required this.ok,
+    required this.latencyMs,
+    required this.statusCode,
+    required this.bytes,
+    this.cacheStatus,
+    this.errorMessage,
   });
 }
 

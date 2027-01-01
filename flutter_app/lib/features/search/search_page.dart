@@ -11,6 +11,7 @@ import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import '../../core/file_saver.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import '../diagnostics/diagnostics_sheet.dart';
 import '../viewer/image_viewer_page.dart';
 import 'post_card.dart';
 
@@ -157,7 +158,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     ref
         .read(searchProvider.notifier)
         .updateFilters(selectedRatings: ratings);
-    await ref.read(searchProvider.notifier).executeSearch();
+    await ref
+        .read(searchProvider.notifier)
+        .executeSearch(clearExisting: true);
   }
 
   bool _sameRatingSet(List<ContentRating> a, List<ContentRating> b) {
@@ -286,6 +289,17 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                           icon: const Icon(Icons.security_rounded),
                           onPressed: _triggerBossKey,
                         ),
+                      IconButton(
+                        tooltip: '网络诊断',
+                        icon: Badge(
+                          smallSize: 8,
+                          backgroundColor: conn.probe?.reachable == true
+                              ? Colors.green
+                              : Colors.redAccent,
+                          child: const Icon(Icons.monitor_heart_outlined),
+                        ),
+                        onPressed: () => showNetworkDiagnosticsSheet(context),
+                      ),
                       IconButton(
                         tooltip: '高级筛选',
                         icon: const Icon(Icons.tune_rounded),
@@ -475,19 +489,59 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     ),
                   ),
 
-                // Connection / Warning banner
+                // Connection / Error / Warning banner (always visible even when stale items exist)
+                if (search.loading && search.items.isNotEmpty)
+                  const LinearProgressIndicator(minHeight: 2),
                 if (conn.probe != null && !conn.probe!.reachable)
                   MaterialBanner(
                     content: Text(
-                      '未连接到本地聚合网关 (${conn.activeEndpoint})，请确认 Windows 后端已启动或在设置页检查 IP 与 Token。',
+                      '未连接到本地聚合网关 (${conn.activeEndpoint})，点击右侧「诊断」一键排查网络。',
                     ),
                     actions: [
+                      TextButton(
+                        onPressed: () => showNetworkDiagnosticsSheet(context),
+                        child: const Text('一键诊断'),
+                      ),
                       TextButton(
                         onPressed: () =>
                             ref.read(connectionProvider.notifier).probeNow(),
                         child: const Text('重试连接'),
                       ),
                     ],
+                  ),
+                if (search.error != null && search.items.isNotEmpty)
+                  Container(
+                    width: double.infinity,
+                    margin:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: Theme.of(context).colorScheme.errorContainer,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            '最新检索失败（当前显示旧结果）: ${search.error}',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .onErrorContainer,
+                            ),
+                          ),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              showNetworkDiagnosticsSheet(context),
+                          child: const Text('诊断'),
+                        ),
+                      ],
+                    ),
                   ),
                 if (search.warnings.isNotEmpty)
                   Container(

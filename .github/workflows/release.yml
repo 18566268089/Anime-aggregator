@@ -41,17 +41,26 @@ jobs:
         with:
           channel: 'stable'
       - name: Configure persistent Android Release signing (if secrets set)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          mkdir -p flutter_app/android/keystore
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > flutter_app/android/keystore/release.jks
-          cat <<EOF > flutter_app/android/key.properties
-          storePassword=${{ secrets.ANDROID_STORE_PASSWORD }}
-          keyPassword=${{ secrets.ANDROID_KEY_PASSWORD }}
-          keyAlias=${{ secrets.ANDROID_KEY_ALIAS }}
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            mkdir -p flutter_app/android/keystore
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > flutter_app/android/keystore/release.jks
+            cat <<EOF > flutter_app/android/key.properties
+          storePassword=${ANDROID_STORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
           storeFile=keystore/release.jks
           EOF
+            echo "Persistent Android release signing configured."
+          else
+            echo "ANDROID_KEYSTORE_BASE64 not set; falling back to default signing."
+          fi
       - name: Analyze, test, and build Android APK
         working-directory: flutter_app
         run: |

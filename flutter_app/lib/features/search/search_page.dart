@@ -3,17 +3,21 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
+import 'package:material_ui/material_ui.dart';
 
 import '../../core/file_saver.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 import '../diagnostics/diagnostics_sheet.dart';
 import '../viewer/image_viewer_page.dart';
+import 'filter_sheet.dart';
 import 'post_card.dart';
+
+enum _HomeScope { sfw, all, r18, custom }
 
 class SearchPage extends ConsumerStatefulWidget {
   const SearchPage({super.key});
@@ -25,7 +29,6 @@ class SearchPage extends ConsumerStatefulWidget {
 class _SearchPageState extends ConsumerState<SearchPage> {
   final TextEditingController _inputCtrl = TextEditingController();
   final ScrollController _scrollCtrl = ScrollController();
-  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
 
   Timer? _debounce;
   List<TagSuggestion> _suggestions = [];
@@ -54,21 +57,22 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   void _onQueryChanged(String value) {
+    setState(() {});
     _debounce?.cancel();
     final trimmed = value.trim();
     if (trimmed.isEmpty) {
       setState(() => _suggestions = []);
       return;
     }
-    final lastToken = trimmed.split(RegExp(r'\s+')).last;
-    final cleanToken = lastToken.startsWith('+') || lastToken.startsWith('-')
+    final lastToken = trimmed.split(RegExp(r'[\s,，、]+')).last;
+    final cleanToken = (lastToken.startsWith('+') || lastToken.startsWith('-'))
         ? lastToken.substring(1)
         : lastToken;
     if (cleanToken.isEmpty) {
       setState(() => _suggestions = []);
       return;
     }
-    _debounce = Timer(const Duration(milliseconds: 260), () async {
+    _debounce = Timer(const Duration(milliseconds: 240), () async {
       try {
         final client = ref.read(gatewayClientProvider);
         final list = await client.autocomplete(cleanToken);
@@ -85,14 +89,66 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
     _inputCtrl.clear();
     setState(() => _suggestions = []);
-    ref.read(searchProvider.notifier).executeSearch(queryOverride: '');
+    ref
+        .read(searchProvider.notifier)
+        .executeSearch(queryOverride: '', clearExisting: true);
   }
 
   void _submitSearch() {
     setState(() => _suggestions = []);
-    ref
+    ref.read(searchProvider.notifier).executeSearch(
+          queryOverride: _inputCtrl.text.trim(),
+          clearExisting: true,
+        );
+  }
+
+  _HomeScope _currentScope(SettingsState settings, SearchState search) {
+    if (settings.effectiveSafetyMode == SafetyMode.sfw) {
+      return _HomeScope.sfw;
+    }
+    if (search.selectedRatings.isEmpty) {
+      return _HomeScope.all;
+    }
+    if (search.selectedRatings.length == 1 &&
+        search.selectedRatings.first == ContentRating.explicit) {
+      return _HomeScope.r18;
+    }
+    return _HomeScope.custom;
+  }
+
+  bool _hasExtraFilters(SearchState search, _HomeScope scope) {
+    return scope == _HomeScope.custom ||
+        search.orientation != OrientationFilter.any ||
+        search.minWidth != null ||
+        search.selectedSources.isNotEmpty ||
+        search.sort != SortOrder.newest;
+  }
+
+  Future<void> _selectScope(_HomeScope target) async {
+    final settings = ref.read(settingsProvider);
+    if (target == _HomeScope.sfw) {
+      await ref.read(settingsProvider.notifier).setSafetyMode(SafetyMode.sfw);
+      ref
+          .read(searchProvider.notifier)
+          .updateFilters(selectedRatings: const []);
+    } else if (target == _HomeScope.all) {
+      final mode =
+          settings.blurMaskEnabled ? SafetyMode.mixed : SafetyMode.nsfw;
+      await ref.read(settingsProvider.notifier).setSafetyMode(mode);
+      ref
+          .read(searchProvider.notifier)
+          .updateFilters(selectedRatings: const []);
+    } else if (target == _HomeScope.r18) {
+      final mode =
+          settings.blurMaskEnabled ? SafetyMode.mixed : SafetyMode.nsfw;
+      await ref.read(settingsProvider.notifier).setSafetyMode(mode);
+      ref
+          .read(searchProvider.notifier)
+          .updateFilters(selectedRatings: const [ContentRating.explicit]);
+    }
+    await ref
         .read(searchProvider.notifier)
-        .executeSearch(queryOverride: _inputCtrl.text.trim());
+        .executeSearch(clearExisting: true);
   }
 
   Future<void> _handleSave(UnifiedPost post) async {
@@ -104,7 +160,7 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('已保存原图: $path')),
+          SnackBar(content: Text('原图已保存: $path')),
         );
       }
     } catch (e) {
@@ -117,12 +173,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 
   Future<void> _triggerBossKey() async {
-    await ref.read(settingsProvider.notifier).setSafetyMode(SafetyMode.sfw);
-    await ref.read(searchProvider.notifier).executeSearch();
+    await _selectScope(_HomeScope.sfw);
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('已一键切换至 SFW 纯一般向安全模式'),
+          content: Text('已一键切换至「安全」模式'),
           duration: Duration(seconds: 2),
         ),
       );
@@ -148,26 +203,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     }
   }
 
-  Future<void> _selectQuickRatingPreset(List<ContentRating> ratings) async {
-    final wantsAdult = ratings.any((r) => r != ContentRating.general);
-    final currentSafety = ref.read(settingsProvider).effectiveSafetyMode;
-    // Automatically lift SFW lock when user explicitly picks an adult rating filter
-    if (wantsAdult && currentSafety == SafetyMode.sfw) {
-      await ref.read(settingsProvider.notifier).setSafetyMode(SafetyMode.nsfw);
-    }
-    ref
-        .read(searchProvider.notifier)
-        .updateFilters(selectedRatings: ratings);
-    await ref
-        .read(searchProvider.notifier)
-        .executeSearch(clearExisting: true);
-  }
-
-  bool _sameRatingSet(List<ContentRating> a, List<ContentRating> b) {
-    if (a.length != b.length) return false;
-    return a.toSet().containsAll(b);
-  }
-
   @override
   Widget build(BuildContext context) {
     final conn = ref.watch(connectionProvider);
@@ -175,7 +210,6 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final search = ref.watch(searchProvider);
     final favs = ref.watch(favoritesProvider);
 
-    // Auto-run initial load once gateway probe succeeds
     if (!_initialLoaded && !conn.probing && conn.probe?.reachable == true) {
       _initialLoaded = true;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -190,6 +224,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
     final columns = isDesktop
         ? conn.config.desktopColumns
         : conn.config.mobileColumns;
+    final online = conn.probe?.reachable == true;
+    final scope = _currentScope(settings, search);
+    final hasExtra = _hasExtraFilters(search, scope);
 
     return CallbackShortcuts(
       bindings: {
@@ -198,130 +235,460 @@ class _SearchPageState extends ConsumerState<SearchPage> {
       child: Focus(
         autofocus: false,
         child: Scaffold(
-          key: _scaffoldKey,
-          endDrawer: _FilterDrawer(
-            onApply: () {
-              Navigator.of(context).pop();
-              ref.read(searchProvider.notifier).executeSearch();
-            },
-          ),
+          backgroundColor: AppColors.bgObsidian,
           body: SafeArea(
             child: Column(
               children: [
-                // Top Search & Safety Toolbar
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-                  child: Row(
+                // === Clean 2-Row Obsidian Header ===
+                Container(
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+                  decoration: const BoxDecoration(
+                    color: AppColors.bgObsidian,
+                    border: Border(
+                      bottom: BorderSide(color: AppColors.borderSubtle),
+                    ),
+                  ),
+                  child: Column(
                     children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _inputCtrl,
-                          onChanged: _onQueryChanged,
-                          onSubmitted: (_) => _submitSearch(),
-                          decoration: InputDecoration(
-                            hintText: '搜索中/英标签（例：初音未来、+白丝 -monochrome）',
-                            prefixIcon: const Icon(Icons.search_rounded),
-                            suffixIcon: Row(
+                      // Row 1: Full-width pill search bar + integrated status dot + filter button
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Container(
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: AppColors.bgInput,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: AppColors.borderSubtle),
+                              ),
+                              child: Row(
+                                children: [
+                                  // Tappable Live Connection Dot -> Diagnostics
+                                  InkWell(
+                                    onTap: () =>
+                                        showNetworkDiagnosticsSheet(context),
+                                    borderRadius: BorderRadius.circular(14),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      child: Container(
+                                        width: 9,
+                                        height: 9,
+                                        decoration: BoxDecoration(
+                                          color: online
+                                              ? AppColors.emerald
+                                              : AppColors.rose,
+                                          shape: BoxShape.circle,
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: (online
+                                                      ? AppColors.emerald
+                                                      : AppColors.rose)
+                                                  .withValues(alpha: 0.6),
+                                              blurRadius: 6,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _inputCtrl,
+                                      onChanged: _onQueryChanged,
+                                      onSubmitted: (_) => _submitSearch(),
+                                      style: const TextStyle(fontSize: 13.5),
+                                      decoration: const InputDecoration(
+                                        hintText: '搜索角色、作品或中文标签（如 初音未来）',
+                                        hintStyle: TextStyle(
+                                          fontSize: 13,
+                                          color: AppColors.textMuted,
+                                        ),
+                                        border: InputBorder.none,
+                                        isDense: true,
+                                        contentPadding:
+                                            EdgeInsets.symmetric(vertical: 10),
+                                      ),
+                                    ),
+                                  ),
+                                  if (_inputCtrl.text.isNotEmpty)
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 17,
+                                        color: AppColors.textMuted,
+                                      ),
+                                      onPressed: () {
+                                        _inputCtrl.clear();
+                                        setState(() => _suggestions = []);
+                                        _submitSearch();
+                                      },
+                                    ),
+                                  IconButton(
+                                    tooltip: '搜索',
+                                    visualDensity: VisualDensity.compact,
+                                    icon: const Icon(
+                                      Icons.search_rounded,
+                                      size: 20,
+                                      color: AppColors.textSecondary,
+                                    ),
+                                    onPressed: _submitSearch,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          // Filter Sheet Trigger (with violet indicator dot when custom filters active)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: () => showAdvancedFilterSheet(
+                              context,
+                              onApplied: () => ref
+                                  .read(searchProvider.notifier)
+                                  .executeSearch(clearExisting: true),
+                            ),
+                            child: Container(
+                              width: 44,
+                              height: 44,
+                              decoration: BoxDecoration(
+                                color: hasExtra
+                                    ? AppColors.violetSoft
+                                    : AppColors.bgInput,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: hasExtra
+                                      ? AppColors.violet
+                                      : AppColors.borderSubtle,
+                                ),
+                              ),
+                              child: Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  Icon(
+                                    Icons.tune_rounded,
+                                    size: 20,
+                                    color: hasExtra
+                                        ? const Color(0xFFA599FF)
+                                        : AppColors.textPrimary,
+                                  ),
+                                  if (hasExtra)
+                                    Positioned(
+                                      top: 8,
+                                      right: 8,
+                                      child: Container(
+                                        width: 7,
+                                        height: 7,
+                                        decoration: const BoxDecoration(
+                                          color: AppColors.violet,
+                                          shape: BoxShape.circle,
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          if (isDesktop) ...[
+                            const SizedBox(width: 8),
+                            InkWell(
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: _triggerBossKey,
+                              child: Container(
+                                height: 44,
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                decoration: BoxDecoration(
+                                  color: AppColors.bgInput,
+                                  borderRadius: BorderRadius.circular(14),
+                                  border:
+                                      Border.all(color: AppColors.borderSubtle),
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.shield_outlined, size: 16),
+                                    SizedBox(width: 6),
+                                    Text(
+                                      '老板键 (B)',
+                                      style: TextStyle(fontSize: 12),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+
+                      const SizedBox(height: 8),
+
+                      // Row 2: Unified [ 安全 | 全部 | 隐私 ] + Independent Blur Switch + Latency Pill
+                      Row(
+                        children: [
+                          Container(
+                            padding: const EdgeInsets.all(3),
+                            decoration: BoxDecoration(
+                              color: AppColors.bgInput,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: AppColors.borderSubtle),
+                            ),
+                            child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                if (_inputCtrl.text.isNotEmpty)
-                                  IconButton(
-                                    icon: const Icon(Icons.clear, size: 18),
-                                    onPressed: () {
-                                      _inputCtrl.clear();
-                                      setState(() => _suggestions = []);
-                                    },
-                                  ),
-                                IconButton(
-                                  tooltip: '搜索',
-                                  icon: const Icon(Icons.arrow_forward_rounded),
-                                  onPressed: _submitSearch,
+                                _ScopeButton(
+                                  label: '安全',
+                                  active: scope == _HomeScope.sfw,
+                                  activeBg:
+                                      AppColors.emerald.withValues(alpha: 0.22),
+                                  activeFg: AppColors.emerald,
+                                  onTap: () => _selectScope(_HomeScope.sfw),
+                                ),
+                                _ScopeButton(
+                                  label: '全部',
+                                  active: scope == _HomeScope.all,
+                                  activeBg: AppColors.violet,
+                                  activeFg: Colors.white,
+                                  onTap: () => _selectScope(_HomeScope.all),
+                                ),
+                                _ScopeButton(
+                                  label: '隐私',
+                                  active: scope == _HomeScope.r18,
+                                  activeBg: AppColors.rose,
+                                  activeFg: Colors.white,
+                                  onTap: () => _selectScope(_HomeScope.r18),
                                 ),
                               ],
                             ),
-                            filled: true,
-                            isDense: true,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(14),
-                              borderSide: BorderSide.none,
+                          ),
+                          const Spacer(),
+                          // Independent Blur Toggle (only when not in strict Safe mode)
+                          if (scope != _HomeScope.sfw) ...[
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () => ref
+                                  .read(settingsProvider.notifier)
+                                  .setBlurMaskEnabled(
+                                    !settings.blurMaskEnabled,
+                                  ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: settings.blurMaskEnabled
+                                      ? AppColors.amber.withValues(alpha: 0.16)
+                                      : AppColors.bgInput,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(
+                                    color: settings.blurMaskEnabled
+                                        ? AppColors.amber.withValues(alpha: 0.45)
+                                        : AppColors.borderSubtle,
+                                  ),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      settings.blurMaskEnabled
+                                          ? Icons.visibility_off_rounded
+                                          : Icons.visibility_rounded,
+                                      size: 13,
+                                      color: settings.blurMaskEnabled
+                                          ? AppColors.amber
+                                          : AppColors.textSecondary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      settings.blurMaskEnabled
+                                          ? '遮罩开'
+                                          : '遮罩关',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: settings.blurMaskEnabled
+                                            ? AppColors.amber
+                                            : AppColors.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          // Compact Diagnostics / Latency Pill
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () => showNetworkDiagnosticsSheet(context),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.05),
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Text(
+                                online
+                                    ? '⚡ ${conn.probe!.latencyMs}ms'
+                                    : '诊断',
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  color: online
+                                      ? AppColors.textSecondary
+                                      : AppColors.rose,
+                                ),
+                              ),
+                            ),
+                          ),
+                          if (isDesktop) ...[
+                            const SizedBox(width: 6),
+                            IconButton(
+                              tooltip: '减少列数',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.remove_rounded, size: 16),
+                              onPressed: () => _adjustColumns(-1),
+                            ),
+                            Text(
+                              '$columns列',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '增加列数',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.add_rounded, size: 16),
+                              onPressed: () => _adjustColumns(1),
+                            ),
+                          ],
+                        ],
+                      ),
+
+                      // Gentle Smart-Search Auto-Correction Hint
+                      if (search.autoCorrectedNote != null)
+                        Container(
+                          margin: const EdgeInsets.only(top: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.violetSoft,
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(
+                              color: AppColors.violet.withValues(alpha: 0.3),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 14,
+                                color: Color(0xFFC4B5FD),
+                              ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  search.autoCorrectedNote!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 11.5,
+                                    color: Color(0xFFE9D5FF),
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                '${search.items.length} 张',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Color(0xFFC4B5FD),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                      // Active Include / Exclude Tag Chips
+                      if (search.includeTags.isNotEmpty ||
+                          search.excludeTags.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 7),
+                          child: SizedBox(
+                            height: 30,
+                            child: ListView(
+                              scrollDirection: Axis.horizontal,
+                              children: [
+                                ...search.includeTags.map(
+                                  (t) => Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: InputChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        '+$t',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      onDeleted: () {
+                                        ref
+                                            .read(searchProvider.notifier)
+                                            .removeIncludeTag(t);
+                                        ref
+                                            .read(searchProvider.notifier)
+                                            .executeSearch(clearExisting: true);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                ...search.excludeTags.map(
+                                  (t) => Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: InputChip(
+                                      visualDensity: VisualDensity.compact,
+                                      backgroundColor:
+                                          AppColors.rose.withValues(alpha: 0.2),
+                                      label: Text(
+                                        '-$t',
+                                        style: const TextStyle(fontSize: 11),
+                                      ),
+                                      onDeleted: () {
+                                        ref
+                                            .read(searchProvider.notifier)
+                                            .removeExcludeTag(t);
+                                        ref
+                                            .read(searchProvider.notifier)
+                                            .executeSearch(clearExisting: true);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      // Quick Safety Mode selector
-                      PopupMenuButton<SafetyMode>(
-                        tooltip: '切换内容安全分级',
-                        initialValue: settings.effectiveSafetyMode,
-                        onSelected: (mode) async {
-                          await ref
-                              .read(settingsProvider.notifier)
-                              .setSafetyMode(mode);
-                          await ref
-                              .read(searchProvider.notifier)
-                              .executeSearch();
-                        },
-                        itemBuilder: (_) => SafetyMode.values
-                            .map(
-                              (m) => PopupMenuItem(
-                                value: m,
-                                child: Text(m.labelZh),
-                              ),
-                            )
-                            .toList(),
-                        child: Chip(
-                          avatar: Icon(
-                            settings.effectiveSafetyMode == SafetyMode.sfw
-                                ? Icons.shield_rounded
-                                : settings.effectiveSafetyMode ==
-                                        SafetyMode.mixed
-                                    ? Icons.blur_on_rounded
-                                    : Icons.whatshot_rounded,
-                            size: 16,
-                          ),
-                          label: Text(settings.effectiveSafetyMode.labelZh),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      if (isDesktop)
-                        IconButton(
-                          tooltip: '老板键 (B)：一键切回 SFW',
-                          icon: const Icon(Icons.security_rounded),
-                          onPressed: _triggerBossKey,
-                        ),
-                      IconButton(
-                        tooltip: '网络诊断',
-                        icon: Badge(
-                          smallSize: 8,
-                          backgroundColor: conn.probe?.reachable == true
-                              ? Colors.green
-                              : Colors.redAccent,
-                          child: const Icon(Icons.monitor_heart_outlined),
-                        ),
-                        onPressed: () => showNetworkDiagnosticsSheet(context),
-                      ),
-                      IconButton(
-                        tooltip: '高级筛选',
-                        icon: const Icon(Icons.tune_rounded),
-                        onPressed: () =>
-                            _scaffoldKey.currentState?.openEndDrawer(),
-                      ),
                     ],
                   ),
                 ),
 
-                // Autocomplete dropdown
+                // Autocomplete Dropdown
                 if (_suggestions.isNotEmpty)
                   Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 12),
+                    margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
                     constraints: const BoxConstraints(maxHeight: 220),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.surfaceContainerHigh,
-                      borderRadius: BorderRadius.circular(12),
+                      color: AppColors.bgCard,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: AppColors.borderSubtle),
                       boxShadow: [
                         BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          blurRadius: 10,
+                          color: Colors.black.withValues(alpha: 0.35),
+                          blurRadius: 16,
                         ),
                       ],
                     ),
@@ -333,25 +700,36 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                         final s = _suggestions[idx];
                         return ListTile(
                           dense: true,
-                          title: Text(s.tag),
-                          subtitle: s.alias != null
-                              ? Text('别名: ${s.alias}')
-                              : Text(
-                                  '${s.source} · ${s.category}${s.postCount != null ? ' (${s.postCount})' : ''}',
-                                ),
+                          title: Text(
+                            s.tag,
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                          subtitle: Text(
+                            s.alias != null
+                                ? '中文映射: ${s.alias}'
+                                : '${s.source} · ${s.category}',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textMuted,
+                            ),
+                          ),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               IconButton(
                                 tooltip: '+包含',
-                                icon: const Icon(Icons.add_circle_outline,
-                                    size: 18),
+                                icon: const Icon(
+                                  Icons.add_circle_outline_rounded,
+                                  size: 18,
+                                ),
                                 onPressed: () => _applySuggestion(s),
                               ),
                               IconButton(
                                 tooltip: '-排除',
-                                icon: const Icon(Icons.remove_circle_outline,
-                                    size: 18),
+                                icon: const Icon(
+                                  Icons.remove_circle_outline_rounded,
+                                  size: 18,
+                                ),
                                 onPressed: () =>
                                     _applySuggestion(s, exclude: true),
                               ),
@@ -363,209 +741,85 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                     ),
                   ),
 
-                // Quick Content Rating Preset Strip (1-tap SFW / Adult / R18 filtering)
-                SizedBox(
-                  height: 38,
-                  child: ListView(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    scrollDirection: Axis.horizontal,
-                    children: [
-                      (
-                        '全部分级',
-                        const <ContentRating>[],
-                      ),
-                      (
-                        '仅一般向',
-                        const [ContentRating.general],
-                      ),
-                      (
-                        '擦边 / 可疑',
-                        const [
-                          ContentRating.sensitive,
-                          ContentRating.questionable,
-                        ],
-                      ),
-                      (
-                        '仅 R18 成人',
-                        const [ContentRating.explicit],
-                      ),
-                      (
-                        '成人全部 (可疑+R18)',
-                        const [
-                          ContentRating.questionable,
-                          ContentRating.explicit,
-                        ],
-                      ),
-                    ].map((preset) {
-                      final selected =
-                          _sameRatingSet(search.selectedRatings, preset.$2);
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text(
-                            preset.$1,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                          visualDensity: VisualDensity.compact,
-                          selected: selected,
-                          onSelected: (_) =>
-                              _selectQuickRatingPreset(preset.$2),
-                        ),
-                      );
-                    }).toList(),
+                // Loading Progress Bar
+                if (search.loading && search.items.isNotEmpty)
+                  const LinearProgressIndicator(
+                    minHeight: 2,
+                    color: AppColors.violet,
                   ),
-                ),
 
-                // Active include/exclude tag chips + column zoom controls
-                if (search.includeTags.isNotEmpty ||
-                    search.excludeTags.isNotEmpty ||
-                    isDesktop)
-                  Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                // Offline or Error Banner (Clean & Actionable)
+                if (conn.probe != null && !conn.probe!.reachable)
+                  Container(
+                    margin: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: AppColors.rose.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: AppColors.rose.withValues(alpha: 0.4),
+                      ),
+                    ),
                     child: Row(
                       children: [
+                        const Icon(
+                          Icons.cloud_off_rounded,
+                          size: 18,
+                          color: AppColors.rose,
+                        ),
+                        const SizedBox(width: 8),
                         Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                ...search.includeTags.map(
-                                  (t) => Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: InputChip(
-                                      label: Text('+$t'),
-                                      onDeleted: () {
-                                        ref
-                                            .read(searchProvider.notifier)
-                                            .removeIncludeTag(t);
-                                        ref
-                                            .read(searchProvider.notifier)
-                                            .executeSearch();
-                                      },
-                                    ),
-                                  ),
-                                ),
-                                ...search.excludeTags.map(
-                                  (t) => Padding(
-                                    padding: const EdgeInsets.only(right: 6),
-                                    child: InputChip(
-                                      label: Text('-$t'),
-                                      backgroundColor: Theme.of(context)
-                                          .colorScheme
-                                          .errorContainer,
-                                      onDeleted: () {
-                                        ref
-                                            .read(searchProvider.notifier)
-                                            .removeExcludeTag(t);
-                                        ref
-                                            .read(searchProvider.notifier)
-                                            .executeSearch();
-                                      },
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
+                          child: Text(
+                            '未连接到网关 (${conn.activeEndpoint})',
+                            style: const TextStyle(fontSize: 12),
                           ),
                         ),
-                        if (isDesktop) ...[
-                          IconButton(
-                            tooltip: '减少列数',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.zoom_in_rounded, size: 18),
-                            onPressed: () => _adjustColumns(-1),
-                          ),
-                          Text('$columns列',
-                              style: Theme.of(context).textTheme.labelSmall),
-                          IconButton(
-                            tooltip: '增加列数',
-                            visualDensity: VisualDensity.compact,
-                            icon: const Icon(Icons.zoom_out_rounded, size: 18),
-                            onPressed: () => _adjustColumns(1),
-                          ),
-                        ],
+                        TextButton(
+                          onPressed: () => showNetworkDiagnosticsSheet(context),
+                          child: const Text('诊断'),
+                        ),
+                        TextButton(
+                          onPressed: () =>
+                              ref.read(connectionProvider.notifier).probeNow(),
+                          child: const Text('重试'),
+                        ),
                       ],
                     ),
                   ),
 
-                // Connection / Error / Warning banner (always visible even when stale items exist)
-                if (search.loading && search.items.isNotEmpty)
-                  const LinearProgressIndicator(minHeight: 2),
-                if (conn.probe != null && !conn.probe!.reachable)
-                  MaterialBanner(
-                    content: Text(
-                      '未连接到本地聚合网关 (${conn.activeEndpoint})，点击右侧「诊断」一键排查网络。',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => showNetworkDiagnosticsSheet(context),
-                        child: const Text('一键诊断'),
-                      ),
-                      TextButton(
-                        onPressed: () =>
-                            ref.read(connectionProvider.notifier).probeNow(),
-                        child: const Text('重试连接'),
-                      ),
-                    ],
-                  ),
                 if (search.error != null && search.items.isNotEmpty)
                   Container(
-                    width: double.infinity,
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 3),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    margin: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     decoration: BoxDecoration(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      borderRadius: BorderRadius.circular(8),
+                      color: AppColors.rose.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     child: Row(
                       children: [
                         Expanded(
                           child: Text(
-                            '最新检索失败（当前显示旧结果）: ${search.error}',
-                            maxLines: 2,
+                            '刷新失败: ${search.error}',
+                            maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Theme.of(context)
-                                  .colorScheme
-                                  .onErrorContainer,
-                            ),
+                            style: const TextStyle(fontSize: 11.5),
                           ),
                         ),
                         TextButton(
-                          onPressed: () =>
-                              showNetworkDiagnosticsSheet(context),
+                          onPressed: () => showNetworkDiagnosticsSheet(context),
                           child: const Text('诊断'),
                         ),
                       ],
                     ),
                   ),
-                if (search.warnings.isNotEmpty)
-                  Container(
-                    width: double.infinity,
-                    margin:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Theme.of(context)
-                          .colorScheme
-                          .secondaryContainer
-                          .withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      '部分源站提示: ${search.warnings.map((w) => '${w.source}(${w.code})').join(' · ')}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
 
-                // Main Masonry Waterfall Grid (with Desktop Ctrl+Scroll column zoom)
+                // Main Masonry Waterfall Grid
                 Expanded(
                   child: Listener(
                     onPointerSignal: (signal) {
@@ -579,7 +833,11 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                       onRefresh: () =>
                           ref.read(searchProvider.notifier).executeSearch(),
                       child: search.loading && search.items.isEmpty
-                          ? const Center(child: CircularProgressIndicator())
+                          ? const Center(
+                              child: CircularProgressIndicator(
+                                color: AppColors.violet,
+                              ),
+                            )
                           : search.error != null && search.items.isEmpty
                               ? Center(
                                   child: Padding(
@@ -587,14 +845,35 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                                     child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       children: [
-                                        const Icon(Icons.cloud_off_rounded,
-                                            size: 48),
+                                        const Icon(
+                                          Icons.cloud_off_rounded,
+                                          size: 46,
+                                          color: AppColors.textMuted,
+                                        ),
                                         const SizedBox(height: 12),
-                                        Text('检索失败: ${search.error}'),
-                                        const SizedBox(height: 12),
-                                        FilledButton(
-                                          onPressed: _submitSearch,
-                                          child: const Text('重试'),
+                                        Text(
+                                          '检索失败: ${search.error}',
+                                          textAlign: TextAlign.center,
+                                          style: const TextStyle(
+                                            color: AppColors.textSecondary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 14),
+                                        Wrap(
+                                          spacing: 10,
+                                          children: [
+                                            FilledButton(
+                                              onPressed: _submitSearch,
+                                              child: const Text('重试'),
+                                            ),
+                                            OutlinedButton(
+                                              onPressed: () =>
+                                                  showNetworkDiagnosticsSheet(
+                                                context,
+                                              ),
+                                              child: const Text('网络诊断'),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
@@ -602,23 +881,45 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                                 )
                               : search.items.isEmpty
                                   ? Center(
-                                      child: Column(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(
+                                      child: Padding(
+                                        padding: const EdgeInsets.all(24),
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const Icon(
                                               Icons.image_search_rounded,
-                                              size: 52),
-                                          const SizedBox(height: 12),
-                                          const Text('暂无匹配结果，试试输入“初音未来”或放宽筛选条件'),
-                                          const SizedBox(height: 12),
-                                          FilledButton.tonal(
-                                            onPressed: () {
-                                              _inputCtrl.text = '初音未来';
-                                              _submitSearch();
-                                            },
-                                            child: const Text('搜一下“初音未来”'),
-                                          ),
-                                        ],
+                                              size: 48,
+                                              color: AppColors.textMuted,
+                                            ),
+                                            const SizedBox(height: 12),
+                                            const Text(
+                                              '暂无匹配画作，试试换个关键词或放宽筛选',
+                                              style: TextStyle(
+                                                color: AppColors.textSecondary,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 14),
+                                            Wrap(
+                                              spacing: 8,
+                                              children: [
+                                                '初音未来',
+                                                '原神',
+                                                '星空',
+                                                '白丝',
+                                              ]
+                                                  .map(
+                                                    (kw) => ActionChip(
+                                                      label: Text(kw),
+                                                      onPressed: () {
+                                                        _inputCtrl.text = kw;
+                                                        _submitSearch();
+                                                      },
+                                                    ),
+                                                  )
+                                                  .toList(),
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     )
                                   : MasonryGridView.count(
@@ -646,6 +947,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                                           apiToken: conn.config.apiToken,
                                           safetyMode:
                                               settings.effectiveSafetyMode,
+                                          blurMaskEnabled:
+                                              settings.blurMaskEnabled,
                                           isFavorite:
                                               favs.uidSet.contains(post.uid),
                                           collections: favs.collections,
@@ -663,7 +966,9 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                                                     ref
                                                         .read(searchProvider
                                                             .notifier)
-                                                        .executeSearch();
+                                                        .executeSearch(
+                                                          clearExisting: true,
+                                                        );
                                                   },
                                                 ),
                                               ),
@@ -688,12 +993,15 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                                                 .addSoftBlockedTag(tag);
                                             await ref
                                                 .read(searchProvider.notifier)
-                                                .executeSearch();
+                                                .executeSearch(
+                                                  clearExisting: true,
+                                                );
                                             if (ctx.mounted) {
                                               messenger.showSnackBar(
                                                 SnackBar(
-                                                    content:
-                                                        Text('已加入屏蔽词: $tag')),
+                                                  content:
+                                                      Text('已加入屏蔽词: $tag'),
+                                                ),
                                               );
                                             }
                                           },
@@ -712,175 +1020,40 @@ class _SearchPageState extends ConsumerState<SearchPage> {
   }
 }
 
-class _FilterDrawer extends ConsumerWidget {
-  final VoidCallback onApply;
+class _ScopeButton extends StatelessWidget {
+  final String label;
+  final bool active;
+  final Color activeBg;
+  final Color activeFg;
+  final VoidCallback onTap;
 
-  const _FilterDrawer({required this.onApply});
+  const _ScopeButton({
+    required this.label,
+    required this.active,
+    required this.activeBg,
+    required this.activeFg,
+    required this.onTap,
+  });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final search = ref.watch(searchProvider);
-    final settings = ref.watch(settingsProvider);
-    final sites = settings.data?.sites ?? [];
-
-    return Drawer(
-      width: 320,
-      child: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(16),
-          children: [
-            Text('高级筛选', style: Theme.of(context).textTheme.titleLarge),
-            const SizedBox(height: 16),
-            Text('内容安全分级', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            SegmentedButton<SafetyMode>(
-              segments: SafetyMode.values
-                  .map(
-                    (m) => ButtonSegment(
-                      value: m,
-                      label: Text(m.labelZh, style: const TextStyle(fontSize: 12)),
-                    ),
-                  )
-                  .toList(),
-              selected: {settings.effectiveSafetyMode},
-              onSelectionChanged: (sel) {
-                ref.read(settingsProvider.notifier).setSafetyMode(sel.first);
-                if (sel.first == SafetyMode.sfw) {
-                  ref
-                      .read(searchProvider.notifier)
-                      .updateFilters(selectedRatings: const []);
-                }
-              },
-            ),
-            const SizedBox(height: 18),
-            Text('内容分级精确筛选（勾选 R18 自动解除 SFW 锁定）',
-                style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: ContentRating.values.map((r) {
-                final selected = search.selectedRatings.contains(r);
-                return FilterChip(
-                  label: Text(r.labelZh),
-                  selected: selected,
-                  onSelected: (val) {
-                    final next = List<ContentRating>.from(search.selectedRatings);
-                    if (val) {
-                      next.add(r);
-                      if (r != ContentRating.general &&
-                          settings.effectiveSafetyMode == SafetyMode.sfw) {
-                        ref
-                            .read(settingsProvider.notifier)
-                            .setSafetyMode(SafetyMode.nsfw);
-                      }
-                    } else {
-                      next.remove(r);
-                    }
-                    ref
-                        .read(searchProvider.notifier)
-                        .updateFilters(selectedRatings: next);
-                  },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 18),
-            Text('排序方式', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: SortOrder.values
-                  .map(
-                    (s) => ChoiceChip(
-                      label: Text(s.labelZh),
-                      selected: search.sort == s,
-                      onSelected: (_) => ref
-                          .read(searchProvider.notifier)
-                          .updateFilters(sort: s),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 18),
-            Text('画面比例', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: OrientationFilter.values
-                  .map(
-                    (o) => ChoiceChip(
-                      label: Text(o.labelZh),
-                      selected: search.orientation == o,
-                      onSelected: (_) => ref
-                          .read(searchProvider.notifier)
-                          .updateFilters(orientation: o),
-                    ),
-                  )
-                  .toList(),
-            ),
-            const SizedBox(height: 18),
-            Text('最低分辨率', style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                ('不限', null, null),
-                ('720p+', 1280, 720),
-                ('1080p+', 1920, 1080),
-                ('2K+', 2560, 1440),
-              ].map((preset) {
-                final selected = search.minWidth == preset.$2;
-                return ChoiceChip(
-                  label: Text(preset.$1),
-                  selected: selected,
-                  onSelected: (_) => ref
-                      .read(searchProvider.notifier)
-                      .updateFilters(
-                        minWidth: preset.$2,
-                        minHeight: preset.$3,
-                        clearMinRes: preset.$2 == null,
-                      ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 18),
-            Text('本次检索源站（留空则按全局启用）',
-                style: Theme.of(context).textTheme.titleSmall),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: sites.map((site) {
-                final disabledBySfw =
-                    settings.effectiveSafetyMode == SafetyMode.sfw &&
-                        site.nsfwOnly;
-                final selected = search.selectedSources.contains(site.siteKey);
-                return FilterChip(
-                  label: Text(site.displayName),
-                  selected: selected,
-                  onSelected: disabledBySfw
-                      ? null
-                      : (val) {
-                          final next = List<String>.from(search.selectedSources);
-                          if (val) {
-                            next.add(site.siteKey);
-                          } else {
-                            next.remove(site.siteKey);
-                          }
-                          ref
-                              .read(searchProvider.notifier)
-                              .updateFilters(selectedSources: next);
-                        },
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 24),
-            FilledButton.icon(
-              onPressed: onApply,
-              icon: const Icon(Icons.check_rounded),
-              label: const Text('应用并刷新检索'),
-            ),
-          ],
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(9),
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 5),
+        decoration: BoxDecoration(
+          color: active ? activeBg : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+            color: active ? activeFg : AppColors.textSecondary,
+          ),
         ),
       ),
     );

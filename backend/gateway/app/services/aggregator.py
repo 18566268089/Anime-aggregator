@@ -32,6 +32,16 @@ from app.services.image_proxy import ImageProxyService
 
 
 RATING_META_RE = re.compile(r"^rating:(g|s|safe|general|sensitive|q|questionable|e|explicit)$", re.I)
+STRAY_PUNCT_RE = re.compile(r"^[\s:：,，。、;；!！?？\"'“”‘’#]+|[\s:：,，。、;；!！?？\"'“”‘’#]+$")
+PAREN_SUFFIX_RE = re.compile(r"_\([^)]+\)$")
+
+
+def clean_query_token(raw: str) -> str:
+    return STRAY_PUNCT_RE.sub("", (raw or "").strip())
+
+
+def strip_tag_paren_suffix(tag: str) -> str:
+    return PAREN_SUFFIX_RE.sub("", tag)
 
 
 def parse_freeform_query(
@@ -40,11 +50,12 @@ def parse_freeform_query(
     exclude_tags: List[str],
     ratings: List[ContentRating],
 ) -> Tuple[List[str], List[str], List[ContentRating]]:
-    inc = list(include_tags)
-    exc = list(exclude_tags)
+    inc = [t for t in (clean_query_token(x) for x in include_tags) if t]
+    exc = [t for t in (clean_query_token(x) for x in exclude_tags) if t]
     rats = list(ratings)
 
-    for raw_token in (query or "").strip().split():
+    # Split by whitespace OR Chinese/English commas/semicolons
+    for raw_token in re.split(r"[\s,，、;；]+", (query or "").strip()):
         tok = raw_token.strip()
         if not tok:
             continue
@@ -62,11 +73,17 @@ def parse_freeform_query(
             continue
 
         if tok.startswith("-") and len(tok) > 1:
-            exc.append(tok[1:])
+            cleaned = clean_query_token(tok[1:])
+            if cleaned:
+                exc.append(cleaned)
         elif tok.startswith("+") and len(tok) > 1:
-            inc.append(tok[1:])
+            cleaned = clean_query_token(tok[1:])
+            if cleaned:
+                inc.append(cleaned)
         else:
-            inc.append(tok)
+            cleaned = clean_query_token(tok)
+            if cleaned:
+                inc.append(cleaned)
 
     return inc, exc, list(dict.fromkeys(rats))
 
@@ -176,12 +193,33 @@ class AggregatorService:
         rewritten.original_url = self._make_proxy_url(post.original_url, post.source, "original")
         return rewritten
 
-    async def _resolve_aliases(self, tags: List[str]) -> List[str]:
+    async def _resolve_aliases(self, tags: List[str]) -> Tuple[List[str], bool]:
         resolved: List[str] = []
+        changed = False
         for t in tags:
-            mapped = await self.db.resolve_alias(t)
-            resolved.append(mapped if mapped else t)
-        return resolved
+            cleaned = clean_query_token(t)
+            if not cleaned:
+                continue
+            if cleaned != t:
+                changed = True
+            # First try unspaced Chinese compound split (e.g. "初音白丝" -> ["hatsune_miku", "white_thighhighs"])
+            compound = await self.db.resolve_compound_aliases(cleaned)
+            if compound:
+                for ctag in compound:
+                    if ctag not in resolved:
+                        resolved.append(ctag)
+                changed = True
+                continue
+            mapped = await self.db.resolve_alias(cleaned)
+            if mapped:
+                if mapped not in resolved:
+                    resolved.append(mapped)
+                if mapped != cleaned.lower():
+                    changed = True
+            else:
+                if cleaned not in resolved:
+                    resolved.append(cleaned)
+        return resolved, changed
 
     async def _query_single_source(
         self,
@@ -261,6 +299,25 @@ class AggregatorService:
                 timeout=timeout + 0.7,
             )
 
+            # Cross-site compatibility fallback: if tag with _(series) suffix returns empty on
+            # Moebooru/Gelbooru sites (e.g. hu_tao_(genshin_impact)), retry with base name (hu_tao).
+            if not posts and site_key in ("yandere", "konachan", "xbooru", "safebooru", "gelbooru", "rule34"):
+                simplified = [strip_tag_paren_suffix(t) for t in upstream_tags]
+                if simplified != upstream_tags:
+                    posts, next_cursor = await asyncio.wait_for(
+                        self.booru_client.search_site(
+                            site=site_key,
+                            tags=simplified,
+                            page=page,
+                            limit=fetch_limit,
+                            safety_mode=safety_mode,
+                            credentials=creds,
+                            rate_limit_ms=rate_limit_ms,
+                            timeout_seconds=timeout,
+                        ),
+                        timeout=timeout + 0.7,
+                    )
+
             if extra_required_includes:
                 req_set = {normalize_tag(t) for t in extra_required_includes}
                 posts = [
@@ -332,11 +389,14 @@ class AggregatorService:
         raw_inc, raw_exc, requested_ratings = parse_freeform_query(
             req.query, req.include_tags, req.exclude_tags, req.ratings
         )
-        resolved_inc = await self._resolve_aliases(raw_inc)
-        resolved_exc = await self._resolve_aliases(raw_exc)
+        resolved_inc, inc_changed = await self._resolve_aliases(raw_inc)
+        resolved_exc, _ = await self._resolve_aliases(raw_exc)
 
         clean_inc, clean_exc, rejected_hard = sanitize_query_tags(resolved_inc, resolved_exc)
         warnings: List[SearchWarning] = []
+        auto_note: Optional[str] = None
+        if inc_changed and clean_inc:
+            auto_note = f"已自动匹配标准标签：{' '.join(clean_inc)}"
 
         if rejected_hard:
             warnings.append(
@@ -372,10 +432,8 @@ class AggregatorService:
             meta = cfg["meta"]
             if safety_mode == SafetyMode.sfw and meta.nsfw_only:
                 continue
-            # Skip general-only Safebooru when user explicitly filters for adult content
             if safety_mode != SafetyMode.sfw and only_non_general_requested and sk == "safebooru":
                 continue
-            # Skip Wallhaven when filtering strictly for explicit without a Wallhaven API key
             if (
                 safety_mode != SafetyMode.sfw
                 and only_explicit_requested
@@ -401,61 +459,97 @@ class AggregatorService:
             )
 
         per_source_limit = max(15, min(50, req.limit))
-        tasks = []
-        for sk in active_sources:
-            page_str = req.cursors.get(sk, "1")
-            try:
-                page = max(1, int(page_str))
-            except ValueError:
-                page = 1
-            tasks.append(
-                self._query_single_source(
-                    site_key=sk,
-                    runtime_cfg=site_map[sk],
-                    include_tags=clean_inc,
-                    exclude_tags=clean_exc,
-                    safety_mode=safety_mode,
-                    requested_ratings=requested_ratings,
-                    page=page,
-                    per_source_limit=per_source_limit,
-                )
-            )
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        async def _fanout(inc_list: List[str]):
+            tasks = []
+            for sk in active_sources:
+                page_str = req.cursors.get(sk, "1")
+                try:
+                    page = max(1, int(page_str))
+                except ValueError:
+                    page = 1
+                tasks.append(
+                    self._query_single_source(
+                        site_key=sk,
+                        runtime_cfg=site_map[sk],
+                        include_tags=inc_list,
+                        exclude_tags=clean_exc,
+                        safety_mode=safety_mode,
+                        requested_ratings=requested_ratings,
+                        page=page,
+                        per_source_limit=per_source_limit,
+                    )
+                )
+            return await asyncio.gather(*tasks, return_exceptions=True)
+
+        results = await _fanout(clean_inc)
 
         soft_blocked: Set[str] = set(await self.db.get_soft_blocked_tags())
-        raw_posts: List[UnifiedPost] = []
-        next_cursors: Dict[str, str] = {}
 
-        for res in results:
-            if isinstance(res, Exception):
-                warnings.append(
-                    SearchWarning(source="aggregator", code="internal_error", message=str(res))
-                )
-                continue
-            sk, posts, nxt, warn = res
-            if warn:
-                warnings.append(warn)
-            if nxt:
-                next_cursors[sk] = nxt
-            raw_posts.extend(posts)
+        def _collect(res_list):
+            collected_posts: List[UnifiedPost] = []
+            collected_cursors: Dict[str, str] = {}
+            collected_warns: List[SearchWarning] = []
+            for res in res_list:
+                if isinstance(res, Exception):
+                    collected_warns.append(
+                        SearchWarning(source="aggregator", code="internal_error", message=str(res))
+                    )
+                    continue
+                sk, posts, nxt, warn = res
+                if warn:
+                    collected_warns.append(warn)
+                if nxt:
+                    collected_cursors[sk] = nxt
+                collected_posts.extend(posts)
+            filt: List[UnifiedPost] = []
+            fout = 0
+            for p in collected_posts:
+                if filter_post(
+                    p,
+                    safety_mode=safety_mode,
+                    soft_blocked_tags=soft_blocked,
+                    requested_ratings=requested_ratings,
+                    exclude_tags=clean_exc,
+                    orientation=req.orientation,
+                    min_width=req.min_width,
+                    min_height=req.min_height,
+                ):
+                    filt.append(p)
+                else:
+                    fout += 1
+            return filt, fout, collected_cursors, collected_warns
 
-        filtered_posts: List[UnifiedPost] = []
-        filtered_out = 0
-        for p in raw_posts:
-            if filter_post(
-                p,
-                safety_mode=safety_mode,
-                soft_blocked_tags=soft_blocked,
-                requested_ratings=requested_ratings,
-                exclude_tags=clean_exc,
-                orientation=req.orientation,
-                min_width=req.min_width,
-                min_height=req.min_height,
-            ):
-                filtered_posts.append(p)
-            else:
-                filtered_out += 1
+        filtered_posts, filtered_out, next_cursors, run_warns = _collect(results)
+
+        # Smart Zero-Result Fallback #1: Merge multi-word English phrase into underscore tag (e.g. "hatsune miku" -> "hatsune_miku")
+        if not filtered_posts and len(clean_inc) >= 2 and all(t.isascii() for t in clean_inc):
+            merged_tag = "_".join(clean_inc)
+            fb_results = await _fanout([merged_tag])
+            fb_posts, fb_out, fb_cursors, fb_warns = _collect(fb_results)
+            if fb_posts:
+                clean_inc = [merged_tag]
+                filtered_posts, filtered_out, next_cursors, run_warns = fb_posts, fb_out, fb_cursors, fb_warns
+                auto_note = f"已自动合并英文短语标签：{merged_tag}"
+
+        # Smart Zero-Result Fallback #2: Autocomplete / wildcard resolution for single ASCII keyword (e.g. "ganyu" -> "ganyu_(genshin_impact)")
+        if not filtered_posts and len(clean_inc) == 1 and clean_inc[0].isascii() and "*" not in clean_inc[0]:
+            term = clean_inc[0]
+            ac_suggestions = await self.booru_client.autocomplete(term, limit=5)
+            candidate_tag: Optional[str] = None
+            for s in ac_suggestions:
+                if s.tag and s.tag != term:
+                    candidate_tag = s.tag
+                    break
+            fallback_tags = [candidate_tag] if candidate_tag else [f"*{term}*"]
+            fb_results = await _fanout(fallback_tags)
+            fb_posts, fb_out, fb_cursors, fb_warns = _collect(fb_results)
+            if fb_posts:
+                clean_inc = fallback_tags
+                filtered_posts, filtered_out, next_cursors, run_warns = fb_posts, fb_out, fb_cursors, fb_warns
+                auto_note = f"精确词无结果，已自动模糊匹配：{fallback_tags[0]}"
+
+        warnings.extend(run_warns)
 
         total_before_dedup = len(filtered_posts)
         deduped_posts, deduped_count = deduplicate_posts(filtered_posts)
@@ -502,6 +596,8 @@ class AggregatorService:
             total_before_dedup=total_before_dedup,
             deduped_count=deduped_count,
             filtered_out_count=filtered_out,
+            resolved_tags=clean_inc,
+            auto_corrected_note=auto_note,
         )
 
         if cache_key and proxied_items:

@@ -105,6 +105,8 @@ class SearchResponse(CamelModel):
     total_before_dedup: int = 0
     deduped_count: int = 0
     filtered_out_count: int = 0
+    resolved_tags: List[str] = Field(default_factory=list)
+    auto_corrected_note: Optional[str] = None
 
 
 class TagSuggestion(CamelModel):

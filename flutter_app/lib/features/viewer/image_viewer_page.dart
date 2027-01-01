@@ -1,15 +1,18 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/file_saver.dart';
 import '../../core/image_cache.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 
 class ImageViewerPage extends ConsumerStatefulWidget {
   final List<UnifiedPost> posts;
@@ -54,7 +57,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
   void _prev() {
     if (_currentIndex > 0) {
       _pageCtrl.previousPage(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 200),
         curve: Curves.easeOut,
       );
     }
@@ -63,7 +66,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
   void _next() {
     if (_currentIndex < widget.posts.length - 1) {
       _pageCtrl.nextPage(
-        duration: const Duration(milliseconds: 220),
+        duration: const Duration(milliseconds: 200),
         curve: Curves.easeOut,
       );
     }
@@ -107,11 +110,19 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
     }
   }
 
+  Future<void> _openOrigin() async {
+    final uri = Uri.tryParse(_currentPost.postUrl);
+    if (uri != null) {
+      await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
   Future<void> _bossKey() async {
     await ref.read(settingsProvider.notifier).setSafetyMode(SafetyMode.sfw);
+    ref.read(searchProvider.notifier).updateFilters(selectedRatings: const []);
     if (mounted) {
       Navigator.of(context).pop();
-      ref.read(searchProvider.notifier).executeSearch();
+      ref.read(searchProvider.notifier).executeSearch(clearExisting: true);
     }
   }
 
@@ -121,6 +132,8 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
     final favs = ref.watch(favoritesProvider);
     final post = _currentPost;
     final isFav = favs.uidSet.contains(post.uid);
+    final isDesktop =
+        !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
     return CallbackShortcuts(
       bindings: {
@@ -146,6 +159,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
             },
             child: Stack(
               children: [
+                // Immersive Canvas
                 PageView.builder(
                   controller: _pageCtrl,
                   itemCount: widget.posts.length,
@@ -173,7 +187,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                             progressIndicatorBuilder: (_, _, prog) => Center(
                               child: CircularProgressIndicator(
                                 value: prog.progress,
-                                color: Colors.white,
+                                color: AppColors.violet,
                               ),
                             ),
                             errorWidget: (_, _, _) => const Icon(
@@ -188,7 +202,7 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                   },
                 ),
 
-                // Optional Spacebar quick privacy blur mask
+                // Quick Privacy Blur Mask
                 if (_forceBlurMask)
                   Positioned.fill(
                     child: GestureDetector(
@@ -199,131 +213,132 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                           color: Colors.black.withValues(alpha: 0.65),
                           alignment: Alignment.center,
                           child: const Text(
-                            '安全遮罩已开启 · 按 Space 或点击恢复',
-                            style: TextStyle(color: Colors.white70, fontSize: 16),
+                            '安全遮罩已开启 · 轻触或按 Space 恢复',
+                            style: TextStyle(color: Colors.white70, fontSize: 15),
                           ),
                         ),
                       ),
                     ),
                   ),
 
-                // Top Bar
+                // Floating Frosted-Glass Top Bar
                 if (_showOverlay)
                   Positioned(
-                    top: 0,
+                    top: MediaQuery.of(context).padding.top + 10,
+                    left: 12,
+                    right: 12,
+                    child: Row(
+                      children: [
+                        _GlassPill(
+                          onTap: () => Navigator.of(context).pop(),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.arrow_back_rounded,
+                                  size: 16, color: Colors.white),
+                              SizedBox(width: 4),
+                              Text('返回', style: TextStyle(fontSize: 12)),
+                            ],
+                          ),
+                        ),
+                        const Spacer(),
+                        _GlassPill(
+                          child: Text(
+                            '${post.source} #${post.nativeId} · ${_currentIndex + 1}/${widget.posts.length}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                        const Spacer(),
+                        _GlassPill(
+                          accent: _loadOriginal ? AppColors.amber : null,
+                          onTap: () =>
+                              setState(() => _loadOriginal = !_loadOriginal),
+                          child: Text(
+                            _loadOriginal ? '原图中' : '原图 HD',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: _loadOriginal
+                                  ? AppColors.amber
+                                  : Colors.white,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                // Floating Frosted-Glass Bottom Action Pill
+                if (_showOverlay && !_showInspector)
+                  Positioned(
+                    bottom: MediaQuery.of(context).padding.bottom + 18,
                     left: 0,
                     right: 0,
-                    child: Container(
-                      padding: EdgeInsets.only(
-                        top: MediaQuery.of(context).padding.top + 4,
-                        left: 8,
-                        right: 8,
-                        bottom: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.78),
-                            Colors.transparent,
+                    child: Center(
+                      child: _GlassPill(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 6,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _ActionPillItem(
+                              icon: isFav
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              label: '收藏',
+                              color: isFav ? AppColors.rose : Colors.white,
+                              onTap: _toggleFavorite,
+                            ),
+                            _ActionPillItem(
+                              icon: Icons.download_rounded,
+                              label: _saving ? '保存中' : '保存',
+                              onTap: _saveCurrent,
+                            ),
+                            _ActionPillItem(
+                              icon: Icons.visibility_off_rounded,
+                              label: '遮罩',
+                              onTap: () => setState(
+                                () => _forceBlurMask = !_forceBlurMask,
+                              ),
+                            ),
+                            _ActionPillItem(
+                              icon: Icons.tag_rounded,
+                              label: '标签',
+                              onTap: () =>
+                                  setState(() => _showInspector = true),
+                            ),
+                            _ActionPillItem(
+                              icon: Icons.open_in_new_rounded,
+                              label: '原站',
+                              onTap: _openOrigin,
+                            ),
                           ],
                         ),
                       ),
-                      child: Row(
-                        children: [
-                          IconButton(
-                            color: Colors.white,
-                            icon: const Icon(Icons.arrow_back_rounded),
-                            onPressed: () => Navigator.of(context).pop(),
-                          ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  '${post.source} #${post.nativeId} (${_currentIndex + 1}/${widget.posts.length})',
-                                  style: const TextStyle(
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                Text(
-                                  '${post.width}×${post.height} · ${post.rating.labelZh} · ${post.fileExt.toUpperCase()}',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          TextButton(
-                            onPressed: () =>
-                                setState(() => _loadOriginal = !_loadOriginal),
-                            child: Text(
-                              _loadOriginal ? '原图中' : '切原图',
-                              style: TextStyle(
-                                color: _loadOriginal
-                                    ? Colors.amberAccent
-                                    : Colors.white70,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '收藏 (F)',
-                            color: isFav ? Colors.pinkAccent : Colors.white,
-                            icon: Icon(
-                              isFav
-                                  ? Icons.favorite_rounded
-                                  : Icons.favorite_border_rounded,
-                            ),
-                            onPressed: _toggleFavorite,
-                          ),
-                          IconButton(
-                            tooltip: '保存原图 (S)',
-                            color: Colors.white,
-                            icon: _saving
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : const Icon(Icons.download_rounded),
-                            onPressed: _saveCurrent,
-                          ),
-                          IconButton(
-                            tooltip: '标签与详情',
-                            color: Colors.white,
-                            icon: Icon(
-                              _showInspector
-                                  ? Icons.info_rounded
-                                  : Icons.info_outline_rounded,
-                            ),
-                            onPressed: () =>
-                                setState(() => _showInspector = !_showInspector),
-                          ),
-                        ],
-                      ),
                     ),
                   ),
 
-                // Collapsible Bottom Inspector (Tags, AltSources, Open Origin)
+                // Color-Coded Tag & Meta Sheet
                 if (_showInspector)
                   Positioned(
                     left: 0,
                     right: 0,
                     bottom: 0,
                     child: Container(
-                      constraints: const BoxConstraints(maxHeight: 300),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade900.withValues(alpha: 0.94),
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(18),
+                      constraints: const BoxConstraints(maxHeight: 340),
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 18),
+                      decoration: const BoxDecoration(
+                        color: AppColors.bgSurface,
+                        borderRadius: BorderRadius.vertical(
+                          top: Radius.circular(22),
+                        ),
+                        border: Border(
+                          top: BorderSide(color: AppColors.borderSubtle),
                         ),
                       ),
                       child: SingleChildScrollView(
@@ -332,70 +347,108 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                           children: [
                             Row(
                               children: [
-                                Text(
-                                  '标签 (${post.tags.length}) · 快捷键: ←/→ F S Space Esc B',
-                                  style: const TextStyle(
-                                    color: Colors.white70,
-                                    fontSize: 12,
+                                Expanded(
+                                  child: Text(
+                                    '作品详情 · ${post.width}×${post.height} · ${post.fileExt.toUpperCase()} · ${post.rating.labelZh}',
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                    ),
                                   ),
                                 ),
-                                const Spacer(),
-                                TextButton.icon(
-                                  onPressed: () async {
-                                    final uri = Uri.tryParse(post.postUrl);
-                                    if (uri != null) {
-                                      await launchUrl(
-                                        uri,
-                                        mode: LaunchMode.externalApplication,
-                                      );
-                                    }
-                                  },
-                                  icon: const Icon(Icons.open_in_new, size: 16),
-                                  label: const Text('原站'),
+                                IconButton(
+                                  visualDensity: VisualDensity.compact,
+                                  icon: const Icon(Icons.close_rounded, size: 18),
+                                  onPressed: () =>
+                                      setState(() => _showInspector = false),
                                 ),
                               ],
                             ),
-                            if (post.altSources.isNotEmpty) ...[
+                            if (post.artists.isNotEmpty) ...[
                               const SizedBox(height: 6),
                               Wrap(
                                 spacing: 6,
-                                children: post.altSources
+                                runSpacing: 6,
+                                children: post.artists
                                     .map(
-                                      (alt) => ActionChip(
-                                        avatar: const Icon(Icons.link, size: 14),
-                                        label: Text('同图源: ${alt.source}'),
-                                        onPressed: () async {
-                                          final uri = Uri.tryParse(alt.postUrl);
-                                          if (uri != null) {
-                                            await launchUrl(
-                                              uri,
-                                              mode:
-                                                  LaunchMode.externalApplication,
-                                            );
-                                          }
+                                      (a) => _ColorTagChip(
+                                        label: '画师 · $a',
+                                        color: const Color(0xFFFB923C),
+                                        onTap: () {
+                                          Navigator.of(context).pop();
+                                          widget.onTagSelected?.call(a);
                                         },
                                       ),
                                     )
                                     .toList(),
                               ),
                             ],
-                            const SizedBox(height: 8),
+                            if (post.altSources.isNotEmpty) ...[
+                              const SizedBox(height: 10),
+                              const Text(
+                                '同图多源切换（MD5 去重合并）',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: AppColors.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                children: [
+                                  _ColorTagChip(
+                                    label: '${post.source} (主)',
+                                    color: AppColors.violet,
+                                    onTap: _openOrigin,
+                                  ),
+                                  ...post.altSources.map(
+                                    (alt) => _ColorTagChip(
+                                      label: alt.source,
+                                      color: const Color(0xFF38BDF8),
+                                      onTap: () async {
+                                        final uri = Uri.tryParse(alt.postUrl);
+                                        if (uri != null) {
+                                          await launchUrl(
+                                            uri,
+                                            mode:
+                                                LaunchMode.externalApplication,
+                                          );
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                            const SizedBox(height: 10),
                             Wrap(
                               spacing: 6,
                               runSpacing: 6,
                               children: post.tags.take(40).map((t) {
-                                return ActionChip(
-                                  label: Text(
-                                    t,
-                                    style: const TextStyle(fontSize: 12),
-                                  ),
-                                  onPressed: () {
+                                final isChar = t.contains('_(');
+                                return _ColorTagChip(
+                                  label: t,
+                                  color: isChar
+                                      ? AppColors.emerald
+                                      : AppColors.textSecondary,
+                                  onTap: () {
                                     Navigator.of(context).pop();
                                     widget.onTagSelected?.call(t);
                                   },
                                 );
                               }).toList(),
                             ),
+                            if (isDesktop)
+                              const Padding(
+                                padding: EdgeInsets.only(top: 12),
+                                child: Text(
+                                  '快捷键：←/→ 切图 · F 收藏 · S 存原图 · Space 遮罩 · Esc 返回 · B 老板键',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.textMuted,
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -404,6 +457,115 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassPill extends StatelessWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final Color? accent;
+  final EdgeInsets padding;
+
+  const _GlassPill({
+    required this.child,
+    this.onTap,
+    this.accent,
+    this.padding = const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(24),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+        child: Material(
+          color: accent != null
+              ? accent!.withValues(alpha: 0.22)
+              : const Color(0xB80F1117),
+          child: InkWell(
+            onTap: onTap,
+            child: Container(
+              padding: padding,
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(
+                  color: accent != null
+                      ? accent!.withValues(alpha: 0.5)
+                      : Colors.white.withValues(alpha: 0.14),
+                ),
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionPillItem extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ActionPillItem({
+    required this.icon,
+    required this.label,
+    this.color = Colors.white,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(18),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 16, color: color),
+            const SizedBox(width: 4),
+            Text(label, style: TextStyle(fontSize: 12, color: color)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ColorTagChip extends StatelessWidget {
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  const _ColorTagChip({
+    required this.label,
+    required this.color,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: color.withValues(alpha: 0.3)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 11.5, color: color),
         ),
       ),
     );

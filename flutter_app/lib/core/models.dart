@@ -33,13 +33,13 @@ enum ContentRating {
   String get labelZh {
     switch (this) {
       case ContentRating.general:
-        return '一般向';
+        return '安全';
       case ContentRating.sensitive:
         return '擦边';
       case ContentRating.questionable:
         return '可疑';
       case ContentRating.explicit:
-        return 'R18';
+        return '隐私';
     }
   }
 }
@@ -63,11 +63,11 @@ enum SafetyMode {
   String get labelZh {
     switch (this) {
       case SafetyMode.sfw:
-        return 'SFW 安全';
+        return '安全';
       case SafetyMode.mixed:
-        return '混合模糊';
+        return '遮罩';
       case SafetyMode.nsfw:
-        return '全量开放';
+        return '直出';
     }
   }
 }
@@ -275,6 +275,8 @@ class SearchResponseModel {
   final int totalBeforeDedup;
   final int dedupedCount;
   final int filteredOutCount;
+  final List<String> resolvedTags;
+  final String? autoCorrectedNote;
 
   const SearchResponseModel({
     required this.items,
@@ -284,6 +286,8 @@ class SearchResponseModel {
     required this.totalBeforeDedup,
     required this.dedupedCount,
     required this.filteredOutCount,
+    this.resolvedTags = const [],
+    this.autoCorrectedNote,
   });
 
   factory SearchResponseModel.fromJson(Map<String, dynamic> json) {
@@ -305,6 +309,10 @@ class SearchResponseModel {
       totalBeforeDedup: (json['totalBeforeDedup'] as num?)?.toInt() ?? 0,
       dedupedCount: (json['dedupedCount'] as num?)?.toInt() ?? 0,
       filteredOutCount: (json['filteredOutCount'] as num?)?.toInt() ?? 0,
+      resolvedTags: (json['resolvedTags'] as List<dynamic>? ?? [])
+          .map((e) => e.toString())
+          .toList(),
+      autoCorrectedNote: json['autoCorrectedNote']?.toString(),
     );
   }
 }

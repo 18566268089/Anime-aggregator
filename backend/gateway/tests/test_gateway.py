@@ -359,3 +359,14 @@ def test_semver_comparison_for_github_updates():
     assert is_newer_version("v1.0.0", "1.0.0") is False
     assert is_newer_version("v0.9.9", "1.0.0") is False
     assert is_newer_version("v2.0.0", "1.9.5") is True
+
+
+def test_smart_query_cleaning_and_paren_stripping():
+    from app.services.aggregator import parse_freeform_query, strip_tag_paren_suffix
+
+    inc, exc, rats = parse_freeform_query("初音:，白丝 -黑白", [], [], [])
+    assert inc == ["初音", "白丝"]
+    assert exc == ["黑白"]
+    assert rats == []
+    assert strip_tag_paren_suffix("hu_tao_(genshin_impact)") == "hu_tao"
+    assert strip_tag_paren_suffix("hatsune_miku") == "hatsune_miku"

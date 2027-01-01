@@ -7,6 +7,7 @@ import '../../core/image_cache.dart';
 import '../../core/local_prefs.dart';
 import '../../core/models.dart';
 import '../../core/providers.dart';
+import '../../core/theme.dart';
 
 Future<void> showNetworkDiagnosticsSheet(BuildContext context) {
   return showModalBottomSheet<void>(
@@ -14,6 +15,7 @@ Future<void> showNetworkDiagnosticsSheet(BuildContext context) {
     isScrollControlled: true,
     showDragHandle: true,
     useSafeArea: true,
+    backgroundColor: AppColors.bgObsidian,
     builder: (_) => const _DiagnosticsSheet(),
   );
 }
@@ -28,7 +30,7 @@ class _DiagnosticsSheet extends ConsumerStatefulWidget {
 class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
   bool _running = false;
   List<HealthProbeResult> _endpointResults = const [];
-  String? _selectedEndpoint;
+  HealthProbeResult? _bestProbe;
   DiagnosticsModel? _serverDiag;
   String? _serverError;
   ImageProxyCheckResult? _imageCheck;
@@ -53,20 +55,20 @@ class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
     final probes = await GatewayClient.probeAllEndpoints(conn.config.endpoints);
     final healthy = probes.where((p) => p.reachable).toList()
       ..sort((a, b) => a.latencyMs.compareTo(b.latencyMs));
-    final bestEndpoint =
-        healthy.isNotEmpty ? healthy.first.endpoint : conn.activeEndpoint;
+    final best = healthy.isNotEmpty ? healthy.first : null;
 
     if (mounted) {
       setState(() {
         _endpointResults = probes;
-        _selectedEndpoint = bestEndpoint;
+        _bestProbe = best;
       });
     }
 
-    if (healthy.isEmpty) {
+    if (best == null) {
       if (mounted) {
         setState(() {
-          _serverError = '所有候选网关地址均无法连通（请检查手机 Tailscale 是否在线、Wi-Fi 是否同网段、电脑后端是否运行）';
+          _serverError =
+              '所有候选网关地址均无法连通（请检查手机与电脑是否同 Wi-Fi，或外网时 Tailscale 是否在线）';
           _running = false;
           _finishedAt = DateTime.now();
         });
@@ -74,27 +76,22 @@ class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
       return;
     }
 
-    // Also sync active endpoint if a faster/reachable one was found
-    if (bestEndpoint != conn.activeEndpoint || conn.probe?.reachable != true) {
+    if (best.endpoint != conn.activeEndpoint || conn.probe?.reachable != true) {
       await ref.read(connectionProvider.notifier).probeNow();
     }
 
     final client = GatewayClient(
-      baseUrl: bestEndpoint,
+      baseUrl: best.endpoint,
       apiToken: conn.config.apiToken,
     );
 
     try {
       final diag = await client.runDiagnostics();
-      if (mounted) {
-        setState(() => _serverDiag = diag);
-      }
+      if (mounted) setState(() => _serverDiag = diag);
 
       if (diag.sampleThumbUrl != null && diag.sampleThumbUrl!.isNotEmpty) {
         final imgRes = await client.testImageProxy(diag.sampleThumbUrl!);
-        if (mounted) {
-          setState(() => _imageCheck = imgRes);
-        }
+        if (mounted) setState(() => _imageCheck = imgRes);
       }
     } catch (e) {
       if (mounted) {
@@ -117,38 +114,31 @@ class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
 
   String _buildPlainTextReport() {
     final buf = StringBuffer();
-    buf.writeln('=== Anime Aggregator 网络诊断报告 ===');
-    buf.writeln('客户端版本: v$kAppVersion');
+    buf.writeln('=== Anime Aggregator v$kAppVersion 网络诊断报告 ===');
     buf.writeln('诊断时间: ${_finishedAt?.toIso8601String() ?? '-'}');
-    buf.writeln('当前选中节点: ${_selectedEndpoint ?? '-'}');
-    buf.writeln('\n[1. 候选节点连通性]');
+    buf.writeln('选中节点: ${_bestProbe?.endpoint ?? '无可用节点'}');
+    buf.writeln('\n[1. 候选节点]');
     for (final p in _endpointResults) {
       buf.writeln(
-        '- ${p.endpoint}: ${p.reachable ? 'OK (${p.latencyMs}ms, bridge=${p.booruBridgeOk})' : 'FAIL (${p.latencyMs}ms) ${p.errorMessage ?? ''}'}',
+        '- ${p.endpoint}: ${p.reachable ? 'OK (${p.latencyMs}ms)' : 'FAIL (${p.latencyMs}ms) ${p.errorMessage ?? ''}'}',
       );
     }
-    if (_serverError != null) {
-      buf.writeln('\n[2. 网关诊断错误]\n$_serverError');
-    }
+    if (_serverError != null) buf.writeln('\n[错误] $_serverError');
     if (_serverDiag != null) {
       final d = _serverDiag!;
-      buf.writeln('\n[2. 网关与电脑代理]');
       buf.writeln(
-        '- Gateway v${d.gatewayVersion} | booru-bridge: ${d.booruBridgeOk} | proxy(${d.proxyConfigured ?? 'none'}): ${d.proxyReachable} | safety: ${d.safetyMode.name}',
+        '\n[2. 网关] v${d.gatewayVersion} bridge=${d.booruBridgeOk} proxy(${d.proxyConfigured})=${d.proxyReachable}',
       );
-      buf.writeln('\n[3. 缩略图反代通道实测]');
       if (_imageCheck != null) {
         final ic = _imageCheck!;
         buf.writeln(
-          '- ${ic.ok ? 'OK' : 'FAIL'} | HTTP ${ic.statusCode} | ${ic.latencyMs}ms | ${ic.bytes} bytes | cache=${ic.cacheStatus ?? '-'} ${ic.errorMessage ?? ''}',
+          '[3. 图片反代] ok=${ic.ok} HTTP ${ic.statusCode} ${ic.latencyMs}ms ${ic.bytes}B cache=${ic.cacheStatus}',
         );
-      } else {
-        buf.writeln('- 未获得测试样本图');
       }
-      buf.writeln('\n[4. 图源连通性]');
+      buf.writeln('[4. 图源]');
       for (final s in d.sites.where((e) => e.enabled)) {
         buf.writeln(
-          '- ${s.displayName}: ${s.ok ? 'OK' : 'WARN'} (${s.latencyMs}ms, ${s.itemCount}条) ${s.statusNote}',
+          '- ${s.displayName}: ${s.ok ? 'OK' : 'WARN'} (${s.latencyMs}ms, ${s.itemCount}) ${s.statusNote}',
         );
       }
     }
@@ -157,40 +147,55 @@ class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final gwOk = _bestProbe?.reachable == true && _serverError == null;
+    final proxyOk = _serverDiag != null && _serverDiag!.proxyReachable != false;
+    final imgOk = _imageCheck?.ok == true;
+    final allHealthy = gwOk && proxyOk && imgOk;
+
     return DraggableScrollableSheet(
       expand: false,
-      initialChildSize: 0.82,
-      minChildSize: 0.5,
+      initialChildSize: 0.85,
+      minChildSize: 0.55,
       maxChildSize: 0.95,
       builder: (_, scrollCtrl) => Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+            padding: const EdgeInsets.fromLTRB(16, 0, 12, 8),
             child: Row(
               children: [
-                const Icon(Icons.monitor_heart_rounded),
-                const SizedBox(width: 8),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '网络与加载诊断中心',
-                        style: Theme.of(context).textTheme.titleMedium,
+                      const Text(
+                        '网络链路诊断中心',
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         _running
-                            ? '正在逐项检测节点、Token、图源与缩略图通道...'
-                            : '快速定位连不上网关 / 图片转圈加载不出的具体原因',
-                        style: Theme.of(context).textTheme.bodySmall,
+                            ? '正在逐段实测客户端 → 网关 → 代理 → 图片反代...'
+                            : allHealthy
+                                ? '● 全部链路健康 · 缩略图 ${_imageCheck!.latencyMs}ms (${_imageCheck!.cacheStatus ?? 'OK'})'
+                                : '● 检测到部分链路异常，请查看下方红/黄节点',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _running
+                              ? AppColors.textSecondary
+                              : (allHealthy
+                                  ? AppColors.emerald
+                                  : AppColors.amber),
+                        ),
                       ),
                     ],
                   ),
                 ),
                 IconButton(
                   tooltip: '复制诊断报告',
-                  icon: const Icon(Icons.copy_rounded),
+                  icon: const Icon(Icons.copy_rounded, size: 19),
                   onPressed: _running
                       ? null
                       : () async {
@@ -205,258 +210,431 @@ class _DiagnosticsSheetState extends ConsumerState<_DiagnosticsSheet> {
                           }
                         },
                 ),
+                IconButton(
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
               ],
             ),
           ),
-          if (_running) const LinearProgressIndicator(),
+          if (_running)
+            const LinearProgressIndicator(
+              minHeight: 2,
+              color: AppColors.violet,
+            ),
           Expanded(
             child: ListView(
               controller: scrollCtrl,
               padding: const EdgeInsets.all(14),
               children: [
-                // Stage 1: Candidate Endpoints
-                _SectionCard(
-                  title: '1. 手机 → 电脑网关连通性（LAN / Tailscale）',
-                  icon: Icons.router_rounded,
+                // 4-Node Visual Pipeline Topology
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.bgCard,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
                   child: Column(
-                    children: _endpointResults.map((p) {
-                      return ListTile(
-                        dense: true,
-                        contentPadding: EdgeInsets.zero,
-                        leading: Icon(
-                          p.reachable
-                              ? Icons.check_circle_rounded
-                              : Icons.cancel_rounded,
-                          color: p.reachable ? Colors.green : cs.error,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '实时访问拓扑',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
                         ),
-                        title: Text(p.endpoint),
-                        subtitle: Text(
-                          p.reachable
-                              ? '连通正常 · 延迟 ${p.latencyMs}ms · booru-bridge ${p.booruBridgeOk ? '正常' : '离线'}'
-                              : '失败 (${p.latencyMs}ms) · ${p.errorMessage ?? '无法访问'}',
-                        ),
-                      );
-                    }).toList(),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _TopoNode(
+                              icon: Icons.smartphone_rounded,
+                              title: '客户端',
+                              sub: 'v$kAppVersion',
+                              status: _TopoStatus.ok,
+                            ),
+                          ),
+                          const _TopoArrow(),
+                          Expanded(
+                            child: _TopoNode(
+                              icon: Icons.dns_rounded,
+                              title: '本地网关',
+                              sub: _bestProbe != null
+                                  ? '${_bestProbe!.latencyMs}ms'
+                                  : (_running ? '检测中' : '离线'),
+                              status: _running
+                                  ? _TopoStatus.pending
+                                  : (gwOk ? _TopoStatus.ok : _TopoStatus.fail),
+                            ),
+                          ),
+                          const _TopoArrow(),
+                          Expanded(
+                            child: _TopoNode(
+                              icon: Icons.public_rounded,
+                              title: '电脑代理',
+                              sub: _serverDiag == null
+                                  ? '-'
+                                  : (_serverDiag!.proxyReachable == true
+                                      ? '端口通'
+                                      : (_serverDiag!.proxyReachable == false
+                                          ? '不通'
+                                          : 'TUN直连')),
+                              status: _serverDiag == null
+                                  ? _TopoStatus.pending
+                                  : (proxyOk
+                                      ? _TopoStatus.ok
+                                      : _TopoStatus.fail),
+                            ),
+                          ),
+                          const _TopoArrow(),
+                          Expanded(
+                            child: _TopoNode(
+                              icon: Icons.image_rounded,
+                              title: '图片反代',
+                              sub: _imageCheck == null
+                                  ? '-'
+                                  : (_imageCheck!.ok
+                                      ? (_imageCheck!.cacheStatus ?? 'OK')
+                                      : '失败'),
+                              status: _imageCheck == null
+                                  ? _TopoStatus.pending
+                                  : (imgOk ? _TopoStatus.ok : _TopoStatus.fail),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 10),
 
-                // Stage 2: Gateway & PC Proxy
-                _SectionCard(
-                  title: '2. 鉴权与电脑端服务健康状态',
-                  icon: Icons.dns_rounded,
-                  child: _serverError != null
-                      ? Row(
-                          children: [
-                            Icon(Icons.error_rounded, color: cs.error),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _serverError!,
-                                style: TextStyle(color: cs.error),
+                const SizedBox(height: 12),
+
+                if (_serverError != null)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: AppColors.rose.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: AppColors.rose.withValues(alpha: 0.4),
+                      ),
+                    ),
+                    child: Text(
+                      _serverError!,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFFFDA4AF),
+                      ),
+                    ),
+                  ),
+
+                // Candidate Nodes Card
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: AppColors.bgCard,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: AppColors.borderSubtle),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        '候选节点测速（LAN / Tailscale）',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      ..._endpointResults.map((p) {
+                        final isSelected = p.endpoint == _bestProbe?.endpoint;
+                        return Container(
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.all(11),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? AppColors.emerald.withValues(alpha: 0.1)
+                                : AppColors.bgObsidian,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected
+                                  ? AppColors.emerald.withValues(alpha: 0.35)
+                                  : AppColors.borderSubtle,
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                p.reachable
+                                    ? Icons.check_circle_rounded
+                                    : Icons.cancel_rounded,
+                                size: 18,
+                                color: p.reachable
+                                    ? AppColors.emerald
+                                    : AppColors.rose,
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      p.endpoint,
+                                      style: const TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      p.reachable
+                                          ? '${isSelected ? '当前首选 · ' : ''}booru-bridge ${p.booruBridgeOk ? '在线' : '离线'}'
+                                          : (p.errorMessage ?? '无法访问'),
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        color: p.reachable
+                                            ? AppColors.emerald
+                                            : AppColors.textMuted,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Text(
+                                p.reachable ? '${p.latencyMs}ms' : '超时',
+                                style: TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.reachable
+                                      ? AppColors.emerald
+                                      : AppColors.textMuted,
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                // Upstream Sites Table
+                if (_serverDiag != null)
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: AppColors.bgCard,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: AppColors.borderSubtle),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          '上游图源健康状态',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ..._serverDiag!.sites
+                            .where((s) => s.enabled)
+                            .map(
+                              (s) => Container(
+                                margin: const EdgeInsets.only(bottom: 6),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: AppColors.bgObsidian,
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      width: 7,
+                                      height: 7,
+                                      decoration: BoxDecoration(
+                                        color: s.ok
+                                            ? AppColors.emerald
+                                            : AppColors.amber,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      s.displayName,
+                                      style: const TextStyle(fontSize: 12.5),
+                                    ),
+                                    const Spacer(),
+                                    Flexible(
+                                      child: Text(
+                                        s.ok
+                                            ? '${s.latencyMs}ms · ${s.itemCount}条'
+                                            : s.statusNote,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          color: s.ok
+                                              ? AppColors.textSecondary
+                                              : AppColors.amber,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ],
-                        )
-                      : _serverDiag == null
-                          ? const Text('等待节点连通后检测...')
-                          : Column(
-                              children: [
-                                _StatusRow(
-                                  ok: _serverDiag!.gatewayOk,
-                                  label:
-                                      'FastAPI 网关 (v${_serverDiag!.gatewayVersion}) + Token 鉴权',
-                                  detail: '通过',
-                                ),
-                                _StatusRow(
-                                  ok: _serverDiag!.booruBridgeOk,
-                                  label: 'Node.js booru-bridge (3100)',
-                                  detail: _serverDiag!.booruBridgeOk
-                                      ? '在线'
-                                      : '未运行（请检查 dev-start.ps1）',
-                                ),
-                                _StatusRow(
-                                  ok: _serverDiag!.proxyReachable != false,
-                                  label:
-                                      '电脑代理 (${_serverDiag!.proxyConfigured ?? '未配置/直连'})',
-                                  detail: _serverDiag!.proxyReachable == true
-                                      ? '端口可达'
-                                      : (_serverDiag!.proxyReachable == false
-                                          ? '代理端口不通，检查电脑 VPN！'
-                                          : '使用系统 TUN 直连'),
-                                ),
-                              ],
-                            ),
-                ),
-                const SizedBox(height: 10),
-
-                // Stage 3: Image Proxy Channel Test
-                _SectionCard(
-                  title: '3. 缩略图反代下载通道实测',
-                  icon: Icons.image_rounded,
-                  child: _imageCheck == null
-                      ? Text(_running ? '正在实测拉取 1 张缩略图...' : '暂无测试结果')
-                      : _StatusRow(
-                          ok: _imageCheck!.ok,
-                          label: _imageCheck!.ok
-                              ? '图片传输正常 (${(_imageCheck!.bytes / 1024).toStringAsFixed(1)} KB)'
-                              : '缩略图拉取失败',
-                          detail: _imageCheck!.ok
-                              ? 'HTTP ${_imageCheck!.statusCode} · ${_imageCheck!.latencyMs}ms · 缓存 ${_imageCheck!.cacheStatus ?? '-'}'
-                              : (_imageCheck!.errorMessage ??
-                                  'HTTP ${_imageCheck!.statusCode}'),
-                        ),
-                ),
-                const SizedBox(height: 10),
-
-                // Stage 4: Per-Site Upstream Health
-                if (_serverDiag != null)
-                  _SectionCard(
-                    title: '4. 各图源实时连通状态',
-                    icon: Icons.public_rounded,
-                    child: Column(
-                      children: _serverDiag!.sites
-                          .where((s) => s.enabled)
-                          .map(
-                            (s) => _StatusRow(
-                              ok: s.ok,
-                              label: '${s.displayName} (${s.latencyMs}ms)',
-                              detail: s.ok
-                                  ? '正常 · 返回 ${s.itemCount} 条'
-                                  : s.statusNote,
-                            ),
-                          )
-                          .toList(),
+                      ],
                     ),
                   ),
               ],
             ),
           ),
 
-          // Action Bar
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
-            child: Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                FilledButton.icon(
-                  onPressed: _running ? null : _runAll,
-                  icon: const Icon(Icons.refresh_rounded, size: 18),
-                  label: const Text('重新诊断'),
-                ),
-                FilledButton.tonalIcon(
-                  onPressed: _running
-                      ? null
-                      : () async {
-                          final nav = Navigator.of(context);
-                          final messenger = ScaffoldMessenger.of(context);
-                          await GatewayImageCacheManager.instance.emptyCache();
-                          await ref
-                              .read(connectionProvider.notifier)
-                              .probeNow();
-                          await ref
-                              .read(searchProvider.notifier)
-                              .executeSearch(clearExisting: true);
-                          if (context.mounted) {
-                            nav.pop();
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text('已清理本地图片缓存并重新测速刷新'),
-                              ),
-                            );
-                          }
-                        },
-                  icon: const Icon(Icons.cleaning_services_rounded, size: 18),
-                  label: const Text('清图缓存并重试加载'),
-                ),
-              ],
+          // Sticky Bottom Actions
+          Container(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+            decoration: const BoxDecoration(
+              color: AppColors.bgSurface,
+              border: Border(top: BorderSide(color: AppColors.borderSubtle)),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _SectionCard extends StatelessWidget {
-  final String title;
-  final IconData icon;
-  final Widget child;
-
-  const _SectionCard({
-    required this.title,
-    required this.icon,
-    required this.child,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      margin: EdgeInsets.zero,
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
+            child: Row(
               children: [
-                Icon(icon, size: 18),
-                const SizedBox(width: 6),
                 Expanded(
-                  child: Text(
-                    title,
-                    style: Theme.of(context).textTheme.titleSmall,
+                  child: FilledButton.icon(
+                    onPressed: _running ? null : _runAll,
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    label: const Text('重新诊断'),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _running
+                        ? null
+                        : () async {
+                            final nav = Navigator.of(context);
+                            final messenger = ScaffoldMessenger.of(context);
+                            await GatewayImageCacheManager.instance
+                                .emptyCache();
+                            await ref
+                                .read(connectionProvider.notifier)
+                                .probeNow();
+                            await ref
+                                .read(searchProvider.notifier)
+                                .executeSearch(clearExisting: true);
+                            if (context.mounted) {
+                              nav.pop();
+                              messenger.showSnackBar(
+                                const SnackBar(
+                                  content: Text('已清理本地图片缓存并重新测速刷新'),
+                                ),
+                              );
+                            }
+                          },
+                    style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(44),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    icon: const Icon(Icons.cleaning_services_rounded, size: 17),
+                    label: const Text('清缓存重试'),
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
-            child,
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _StatusRow extends StatelessWidget {
-  final bool ok;
-  final String label;
-  final String detail;
+enum _TopoStatus { ok, fail, pending }
 
-  const _StatusRow({
-    required this.ok,
-    required this.label,
-    required this.detail,
+class _TopoNode extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String sub;
+  final _TopoStatus status;
+
+  const _TopoNode({
+    required this.icon,
+    required this.title,
+    required this.sub,
+    required this.status,
   });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
+    final color = switch (status) {
+      _TopoStatus.ok => AppColors.emerald,
+      _TopoStatus.fail => AppColors.rose,
+      _TopoStatus.pending => AppColors.textMuted,
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Column(
         children: [
-          Icon(
-            ok ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
-            size: 16,
-            color: ok ? Colors.green : Colors.orangeAccent,
+          Icon(icon, size: 18, color: color),
+          const SizedBox(height: 4),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
           ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label, style: const TextStyle(fontSize: 13)),
-                Text(
-                  detail,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
+          const SizedBox(height: 2),
+          Text(
+            sub,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 10,
+              color: AppColors.textSecondary,
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _TopoArrow extends StatelessWidget {
+  const _TopoArrow();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Padding(
+      padding: EdgeInsets.symmetric(horizontal: 2),
+      child: Icon(
+        Icons.chevron_right_rounded,
+        size: 16,
+        color: AppColors.textMuted,
       ),
     );
   }

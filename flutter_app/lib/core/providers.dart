@@ -114,12 +114,14 @@ class SettingsState {
   final bool loading;
   final String? error;
   final SafetyMode effectiveSafetyMode;
+  final bool blurMaskEnabled;
 
   const SettingsState({
     this.data,
     this.loading = false,
     this.error,
     this.effectiveSafetyMode = SafetyMode.sfw,
+    this.blurMaskEnabled = true,
   });
 
   SettingsState copyWith({
@@ -127,12 +129,14 @@ class SettingsState {
     bool? loading,
     String? error,
     SafetyMode? effectiveSafetyMode,
+    bool? blurMaskEnabled,
   }) =>
       SettingsState(
         data: data ?? this.data,
         loading: loading ?? this.loading,
         error: error,
         effectiveSafetyMode: effectiveSafetyMode ?? this.effectiveSafetyMode,
+        blurMaskEnabled: blurMaskEnabled ?? this.blurMaskEnabled,
       );
 }
 
@@ -150,6 +154,7 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
         data: data,
         loading: false,
         effectiveSafetyMode: data.safetyMode,
+        blurMaskEnabled: data.safetyMode != SafetyMode.nsfw,
       );
     } catch (e) {
       state = state.copyWith(loading: false, error: e.toString());
@@ -157,7 +162,13 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   }
 
   Future<void> setSafetyMode(SafetyMode mode) async {
-    state = state.copyWith(effectiveSafetyMode: mode);
+    final nextBlur = mode == SafetyMode.mixed
+        ? true
+        : (mode == SafetyMode.nsfw ? false : state.blurMaskEnabled);
+    state = state.copyWith(
+      effectiveSafetyMode: mode,
+      blurMaskEnabled: nextBlur,
+    );
     try {
       final client = _ref.read(gatewayClientProvider);
       final updated = await client.updateSettings(safetyMode: mode);
@@ -165,9 +176,17 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
         data: updated,
         loading: false,
         effectiveSafetyMode: updated.safetyMode,
+        blurMaskEnabled: nextBlur,
       );
     } catch (e) {
       state = state.copyWith(error: e.toString());
+    }
+  }
+
+  Future<void> setBlurMaskEnabled(bool enabled) async {
+    state = state.copyWith(blurMaskEnabled: enabled);
+    if (state.effectiveSafetyMode != SafetyMode.sfw) {
+      await setSafetyMode(enabled ? SafetyMode.mixed : SafetyMode.nsfw);
     }
   }
 
@@ -249,6 +268,8 @@ class SearchState {
   final String? error;
   final int dedupedCount;
   final int filteredOutCount;
+  final List<String> resolvedTags;
+  final String? autoCorrectedNote;
 
   const SearchState({
     this.rawQuery = '',
@@ -268,6 +289,8 @@ class SearchState {
     this.error,
     this.dedupedCount = 0,
     this.filteredOutCount = 0,
+    this.resolvedTags = const [],
+    this.autoCorrectedNote,
   });
 
   SearchState copyWith({
@@ -290,6 +313,9 @@ class SearchState {
     bool clearError = false,
     int? dedupedCount,
     int? filteredOutCount,
+    List<String>? resolvedTags,
+    String? autoCorrectedNote,
+    bool clearAutoNote = false,
   }) {
     return SearchState(
       rawQuery: rawQuery ?? this.rawQuery,
@@ -309,6 +335,10 @@ class SearchState {
       error: clearError ? null : (error ?? this.error),
       dedupedCount: dedupedCount ?? this.dedupedCount,
       filteredOutCount: filteredOutCount ?? this.filteredOutCount,
+      resolvedTags: resolvedTags ?? this.resolvedTags,
+      autoCorrectedNote: clearAutoNote
+          ? null
+          : (autoCorrectedNote ?? this.autoCorrectedNote),
     );
   }
 }
@@ -397,6 +427,9 @@ class SearchNotifier extends StateNotifier<SearchState> {
         loading: false,
         dedupedCount: resp.dedupedCount,
         filteredOutCount: resp.filteredOutCount,
+        resolvedTags: resp.resolvedTags,
+        autoCorrectedNote: resp.autoCorrectedNote,
+        clearAutoNote: resp.autoCorrectedNote == null,
       );
     } catch (e) {
       state = state.copyWith(loading: false, error: e.toString());

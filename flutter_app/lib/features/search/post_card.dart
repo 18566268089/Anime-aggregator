@@ -3,18 +3,20 @@ import 'dart:ui';
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/image_cache.dart';
 import '../../core/models.dart';
+import '../../core/theme.dart';
 
 class PostCard extends StatefulWidget {
   final UnifiedPost post;
   final String baseUrl;
   final String apiToken;
   final SafetyMode safetyMode;
+  final bool blurMaskEnabled;
   final bool isFavorite;
   final VoidCallback onTap;
   final VoidCallback onToggleFavorite;
@@ -29,6 +31,7 @@ class PostCard extends StatefulWidget {
     required this.baseUrl,
     required this.apiToken,
     required this.safetyMode,
+    required this.blurMaskEnabled,
     required this.isFavorite,
     required this.onTap,
     required this.onToggleFavorite,
@@ -48,22 +51,10 @@ class _PostCardState extends State<PostCard> {
   int _retryAttempt = 0;
 
   bool get _isBlurred =>
-      widget.safetyMode == SafetyMode.mixed &&
+      widget.safetyMode != SafetyMode.sfw &&
+      widget.blurMaskEnabled &&
       widget.post.rating.shouldBlurInMixed &&
       !_tempRevealed;
-
-  Color _ratingColor(ContentRating r) {
-    switch (r) {
-      case ContentRating.general:
-        return Colors.greenAccent.shade400;
-      case ContentRating.sensitive:
-        return Colors.amberAccent.shade400;
-      case ContentRating.questionable:
-        return Colors.orangeAccent;
-      case ContentRating.explicit:
-        return Colors.redAccent;
-    }
-  }
 
   Future<void> _openOrigin() async {
     final uri = Uri.tryParse(widget.post.postUrl);
@@ -129,6 +120,7 @@ class _PostCardState extends State<PostCard> {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      backgroundColor: AppColors.bgSurface,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -144,9 +136,9 @@ class _PostCardState extends State<PostCard> {
             ListTile(
               leading: Icon(
                 widget.isFavorite ? Icons.favorite : Icons.favorite_border,
-                color: widget.isFavorite ? Colors.pinkAccent : null,
+                color: widget.isFavorite ? AppColors.rose : null,
               ),
-              title: const Text('收藏到指定分类'),
+              title: const Text('收藏到指定画册'),
               onTap: () async {
                 Navigator.pop(ctx);
                 final col = await _pickCollectionDialog();
@@ -156,8 +148,8 @@ class _PostCardState extends State<PostCard> {
               },
             ),
             ListTile(
-              leading: const Icon(Icons.open_in_new),
-              title: const Text('打开原站页面'),
+              leading: const Icon(Icons.open_in_new_rounded),
+              title: const Text('浏览器打开原站'),
               onTap: () {
                 Navigator.pop(ctx);
                 _openOrigin();
@@ -165,7 +157,7 @@ class _PostCardState extends State<PostCard> {
             ),
             if (widget.post.tags.isNotEmpty)
               ListTile(
-                leading: const Icon(Icons.block, color: Colors.redAccent),
+                leading: const Icon(Icons.block_rounded, color: AppColors.rose),
                 title: Text('一键屏蔽标签 (${widget.post.tags.first})'),
                 onTap: () {
                   Navigator.pop(ctx);
@@ -180,10 +172,11 @@ class _PostCardState extends State<PostCard> {
 
   Future<String?> _pickCollectionDialog() async {
     final controller = TextEditingController();
-    return showDialog<String>(
+    final res = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('选择或新建收藏分类'),
+        backgroundColor: AppColors.bgCard,
+        title: const Text('选择或新建画册'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -203,7 +196,7 @@ class _PostCardState extends State<PostCard> {
             TextField(
               controller: controller,
               decoration: const InputDecoration(
-                labelText: '或输入新分类名',
+                labelText: '或输入新画册名',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -224,12 +217,17 @@ class _PostCardState extends State<PostCard> {
         ],
       ),
     );
+    controller.dispose();
+    return res;
   }
 
   @override
   Widget build(BuildContext context) {
     final thumbUrl = widget.post.resolveUrl(widget.baseUrl, widget.post.thumbUrl);
-    final isDesktop = !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+    final isDesktop =
+        !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+    final isExplicit = widget.post.rating == ContentRating.explicit;
+    final isQuestionable = widget.post.rating == ContentRating.questionable;
 
     return MouseRegion(
       onEnter: isDesktop ? (_) => setState(() => _hovered = true) : null,
@@ -246,13 +244,18 @@ class _PostCardState extends State<PostCard> {
         onSecondaryTapDown: isDesktop
             ? (details) => _showDesktopContextMenu(details.globalPosition)
             : null,
-        child: Card(
-          clipBehavior: Clip.antiAlias,
-          elevation: _hovered ? 6 : 1,
-          margin: EdgeInsets.zero,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _hovered
+                  ? AppColors.violet.withValues(alpha: 0.7)
+                  : AppColors.borderSubtle,
+              width: _hovered ? 1.5 : 0.8,
+            ),
           ),
+          clipBehavior: Clip.antiAlias,
           child: AspectRatio(
             aspectRatio: widget.post.aspectRatio,
             child: Stack(
@@ -265,31 +268,38 @@ class _PostCardState extends State<PostCard> {
                   httpHeaders: {'X-API-Token': widget.apiToken},
                   memCacheWidth: 480,
                   fit: BoxFit.cover,
-                  fadeInDuration: const Duration(milliseconds: 120),
+                  fadeInDuration: const Duration(milliseconds: 140),
                   placeholder: (_, _) => Container(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                    color: AppColors.bgCard,
                     child: const Center(
                       child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.violet,
+                        ),
                       ),
                     ),
                   ),
                   errorWidget: (_, _, err) => Container(
-                    color: Theme.of(context).colorScheme.surfaceContainerHighest,
-                    padding: const EdgeInsets.all(8),
+                    color: AppColors.bgCard,
+                    padding: const EdgeInsets.all(10),
                     child: Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        const Icon(Icons.wifi_off_rounded, size: 24),
+                        const Icon(
+                          Icons.wifi_off_rounded,
+                          size: 22,
+                          color: AppColors.textMuted,
+                        ),
                         const SizedBox(height: 4),
                         Text(
-                          err.toString().contains('Timeout')
-                              ? '加载超时'
-                              : '加载失败',
-                          style: const TextStyle(fontSize: 11),
-                          textAlign: TextAlign.center,
+                          err.toString().contains('Timeout') ? '加载超时' : '加载失败',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppColors.textSecondary,
+                          ),
                         ),
                         const SizedBox(height: 4),
                         TextButton.icon(
@@ -307,7 +317,7 @@ class _PostCardState extends State<PostCard> {
                               setState(() => _retryAttempt++);
                             }
                           },
-                          icon: const Icon(Icons.refresh_rounded, size: 14),
+                          icon: const Icon(Icons.refresh_rounded, size: 13),
                           label: const Text('重试', style: TextStyle(fontSize: 11)),
                         ),
                       ],
@@ -315,26 +325,34 @@ class _PostCardState extends State<PostCard> {
                   ),
                 ),
 
-                // Mixed-mode Gaussian blur veil for questionable/explicit items
+                // Discreet Frosted Blur Veil when Blur Mask is ON
                 if (_isBlurred)
                   BackdropFilter(
                     filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                     child: Container(
-                      color: Colors.black.withValues(alpha: 0.42),
+                      color: Colors.black.withValues(alpha: 0.45),
                       child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          const Icon(
-                            Icons.visibility_off_rounded,
-                            color: Colors.white70,
-                            size: 28,
+                          Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.visibility_off_rounded,
+                              color: Colors.white,
+                              size: 18,
+                            ),
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '${widget.post.rating.labelZh} · 点击临时解锁',
+                            '${widget.post.rating.labelZh} · 轻触解锁',
                             style: const TextStyle(
                               color: Colors.white,
-                              fontSize: 12,
+                              fontSize: 11,
                               fontWeight: FontWeight.w500,
                             ),
                           ),
@@ -343,125 +361,130 @@ class _PostCardState extends State<PostCard> {
                     ),
                   ),
 
-                // Top badges: Source + Rating dot + AltSources count
-                Positioned(
-                  top: 6,
-                  left: 6,
-                  right: 6,
-                  child: Row(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.62),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: _ratingColor(widget.post.rating),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              widget.post.source,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            if (widget.post.altSources.isNotEmpty) ...[
-                              const SizedBox(width: 4),
-                              Text(
-                                '+${widget.post.altSources.length}',
-                                style: const TextStyle(
-                                  color: Colors.lightBlueAccent,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const Spacer(),
-                      InkWell(
-                        onTap: widget.onToggleFavorite,
-                        borderRadius: BorderRadius.circular(16),
-                        child: Container(
-                          padding: const EdgeInsets.all(5),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.55),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            widget.isFavorite
-                                ? Icons.favorite_rounded
-                                : Icons.favorite_border_rounded,
-                            size: 16,
-                            color: widget.isFavorite
-                                ? Colors.pinkAccent
-                                : Colors.white,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                // Desktop hover resolution & score bar
-                if (_hovered || (widget.post.width > 0 && !isDesktop))
+                // Minimal Rating Badge ONLY on non-general cards (zero clutter on SFW!)
+                if (isExplicit || isQuestionable)
                   Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
+                    top: 7,
+                    left: 7,
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
+                        horizontal: 7,
+                        vertical: 2,
                       ),
                       decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.bottomCenter,
-                          end: Alignment.topCenter,
-                          colors: [
-                            Colors.black.withValues(alpha: 0.72),
-                            Colors.transparent,
-                          ],
-                        ),
+                        color: (isExplicit ? AppColors.rose : AppColors.amber)
+                            .withValues(alpha: 0.88),
+                        borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Row(
-                        children: [
-                          if (widget.post.width > 0 && widget.post.height > 0)
-                            Text(
-                              '${widget.post.width}×${widget.post.height}',
-                              style: const TextStyle(
-                                color: Colors.white70,
-                                fontSize: 10,
-                              ),
-                            ),
-                          const Spacer(),
-                          if (widget.post.score > 0)
-                            Text(
-                              '★ ${widget.post.score}',
-                              style: const TextStyle(
-                                color: Colors.amberAccent,
-                                fontSize: 10,
-                              ),
-                            ),
-                        ],
+                      child: Text(
+                        widget.post.rating.labelZh,
+                        style: TextStyle(
+                          color: isExplicit ? Colors.white : Colors.black,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
                   ),
+
+                // Multi-source count badge if deduped across sites
+                if (widget.post.altSources.isNotEmpty)
+                  Positioned(
+                    top: 7,
+                    right: 7,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        '+${widget.post.altSources.length} 源',
+                        style: const TextStyle(
+                          color: Color(0xFF7DD3FC),
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+
+                // Sleek Bottom Gradient with Source + Resolution + Frosted Heart Button
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(8, 16, 6, 6),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.bottomCenter,
+                        end: Alignment.topCenter,
+                        colors: [
+                          Colors.black.withValues(alpha: 0.72),
+                          Colors.black.withValues(alpha: 0.18),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                widget.post.source,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              if (widget.post.width > 0 &&
+                                  widget.post.height > 0)
+                                Text(
+                                  '${widget.post.width}×${widget.post.height}',
+                                  style: TextStyle(
+                                    color: Colors.white.withValues(alpha: 0.65),
+                                    fontSize: 9.5,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        InkWell(
+                          onTap: widget.onToggleFavorite,
+                          borderRadius: BorderRadius.circular(16),
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.48),
+                              shape: BoxShape.circle,
+                            ),
+                            child: Icon(
+                              widget.isFavorite
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              size: 15,
+                              color: widget.isFavorite
+                                  ? AppColors.rose
+                                  : Colors.white.withValues(alpha: 0.85),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),

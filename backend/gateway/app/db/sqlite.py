@@ -17,6 +17,7 @@ from app.core.schemas import (
     TagSuggestion,
     UnifiedPost,
 )
+from app.db.tag_dictionary import EXTENDED_TAG_ALIASES
 from app.services.content_filter import HARD_BLACKLIST, is_hard_blacklisted_tag, normalize_tag
 
 
@@ -47,57 +48,7 @@ SITE_CATALOG: Tuple[SiteMeta, ...] = (
 
 SITE_CATALOG_MAP: Dict[str, SiteMeta] = {m.site_key: m for m in SITE_CATALOG}
 
-# Starter Chinese / Japanese -> Booru Tag & Pixiv keyword dictionary
-DEFAULT_TAG_ALIASES: Tuple[Tuple[str, str, str], ...] = (
-    ("初音未来", "hatsune_miku", "初音ミク"),
-    ("初音", "hatsune_miku", "初音ミク"),
-    ("雷电将军", "raiden_shogun", "雷電将軍"),
-    ("胡桃", "hu_tao_(genshin_impact)", "胡桃(原神)"),
-    ("芙宁娜", "furina_(genshin_impact)", "フリーナ"),
-    ("甘雨", "ganyu_(genshin_impact)", "甘雨"),
-    ("刻晴", "keqing_(genshin_impact)", "刻晴"),
-    ("原神", "genshin_impact", "原神"),
-    ("崩坏星穹铁道", "honkai:_star_rail", "崩壊スターレイル"),
-    ("星穹铁道", "honkai:_star_rail", "崩壊スターレイル"),
-    ("流萤", "firefly_(honkai:_star_rail)", "ホタル(スターレイル)"),
-    ("碧蓝档案", "blue_archive", "ブルーアーカイブ"),
-    ("蔚蓝档案", "blue_archive", "ブルーアーカイブ"),
-    ("明日方舟", "arknights", "アークナイツ"),
-    ("碧蓝航线", "azur_lane", "アズールレーン"),
-    ("东方", "touhou", "東方"),
-    ("东方project", "touhou", "東方Project"),
-    ("博丽灵梦", "hakurei_reimu", "博麗霊夢"),
-    ("蕾姆", "rem_(re:zero)", "レム"),
-    ("白丝", "white_thighhighs", "白タイツ"),
-    ("黑丝", "black_pantyhose", "黒スト"),
-    ("过膝袜", "thighhighs", "ニーソックス"),
-    ("银发", "silver_hair", "銀髪"),
-    ("白发", "white_hair", "白髪"),
-    ("黑长直", "long_black_hair", "黒髪ロング"),
-    ("双马尾", "twintails", "ツインテール"),
-    ("猫耳", "cat_ears", "猫耳"),
-    ("猫娘", "cat_girl", "猫娘"),
-    ("狐耳", "fox_ears", "狐耳"),
-    ("女仆", "maid", "メイド"),
-    ("制服", "school_uniform", "制服"),
-    ("水手服", "serafuku", "セーラー服"),
-    ("泳装", "swimsuit", "水着"),
-    ("比基尼", "bikini", "ビキニ"),
-    ("和服", "kimono", "着物"),
-    ("旗袍", "china_dress", "チャイナドレス"),
-    ("婚纱", "wedding_dress", "ウェディングドレス"),
-    ("风景", "scenery", "風景"),
-    ("星空", "starry_sky", "星空"),
-    ("夕阳", "sunset", "夕日"),
-    ("樱花", "cherry_blossoms", "桜"),
-    ("赛博朋克", "cyberpunk", "サイバーパンク"),
-    ("壁纸", "wallpaper", "壁紙"),
-    ("单人", "1girl", "女の子"),
-    ("少女", "1girl", "少女"),
-    ("双人", "2girls", "2girls"),
-    ("原创", "original", "オリジナル"),
-    ("高清", "highres", "高画質"),
-)
+DEFAULT_TAG_ALIASES = EXTENDED_TAG_ALIASES
 
 
 SCHEMA_SQL = """
@@ -580,9 +531,50 @@ class Database:
         return suggestions
 
     async def resolve_alias(self, term: str) -> Optional[str]:
+        clean = term.strip().lower()
+        if not clean:
+            return None
         cursor = await self.conn.execute(
-            "SELECT booru_tag FROM tag_aliases WHERE LOWER(alias_text) = ?",
-            (term.strip().lower(),),
+            "SELECT booru_tag FROM tag_aliases WHERE LOWER(alias_text) = ? OR LOWER(COALESCE(pixiv_keyword, '')) = ? LIMIT 1",
+            (clean, clean),
         )
         row = await cursor.fetchone()
-        return row["booru_tag"] if row else None
+        if row:
+            return row["booru_tag"]
+        # Prefix / substring fuzzy fallback for non-ASCII terms (e.g. "初音未" -> hatsune_miku)
+        if not clean.isascii() and len(clean) >= 2:
+            cur2 = await self.conn.execute(
+                """
+                SELECT booru_tag FROM tag_aliases
+                WHERE LOWER(alias_text) LIKE ? OR ? LIKE '%' || LOWER(alias_text) || '%'
+                ORDER BY LENGTH(alias_text) DESC
+                LIMIT 1
+                """,
+                (f"{clean}%", clean),
+            )
+            row2 = await cur2.fetchone()
+            if row2:
+                return row2["booru_tag"]
+        return None
+
+    async def resolve_compound_aliases(self, term: str) -> List[str]:
+        """Splits unspaced Chinese compound queries like '初音白丝' into ['hatsune_miku', 'white_thighhighs']."""
+        clean = term.strip().lower()
+        if not clean or clean.isascii() or len(clean) < 3:
+            return []
+        cursor = await self.conn.execute(
+            "SELECT alias_text, booru_tag FROM tag_aliases WHERE LENGTH(alias_text) >= 2 ORDER BY LENGTH(alias_text) DESC"
+        )
+        rows = await cursor.fetchall()
+        remaining = clean
+        matched: List[str] = []
+        for row in rows:
+            alias = str(row["alias_text"]).lower()
+            if alias in remaining:
+                tag = str(row["booru_tag"])
+                if tag not in matched:
+                    matched.append(tag)
+                remaining = remaining.replace(alias, " ", 1)
+                if not remaining.strip():
+                    break
+        return matched if len(matched) >= 2 else []

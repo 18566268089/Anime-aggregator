@@ -17,8 +17,8 @@ void main() {
     );
     await tester.pump();
 
-    expect(find.text('聚合检索'), findsOneWidget);
-    expect(find.text('收藏夹'), findsOneWidget);
+    expect(find.text('探索'), findsOneWidget);
+    expect(find.text('收藏'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
   });
 }

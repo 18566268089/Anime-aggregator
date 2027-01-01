@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # GitHub self-update hosting
     github_repo: str = "18566268089/Anime-aggregator"
     github_branch: str = "main"
-    app_version: str = "1.0.6"
+    app_version: str = "2.0.0"
 
     # Phase 3 reserved
     wd14_model_dir: str = str(GATEWAY_DIR / "models_onnx")

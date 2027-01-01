@@ -363,6 +363,8 @@ def test_semver_comparison_for_github_updates():
 
 def test_smart_query_cleaning_and_paren_stripping():
     from app.services.aggregator import parse_freeform_query, strip_tag_paren_suffix
+    from app.core.schemas import AiFilterMode
+    from app.services.content_filter import filter_post
 
     inc, exc, rats = parse_freeform_query("初音:，白丝 -黑白", [], [], [])
     assert inc == ["初音", "白丝"]
@@ -370,3 +372,10 @@ def test_smart_query_cleaning_and_paren_stripping():
     assert rats == []
     assert strip_tag_paren_suffix("hu_tao_(genshin_impact)") == "hu_tao"
     assert strip_tag_paren_suffix("hatsune_miku") == "hatsune_miku"
+
+    ai_post = _make_post(uid="xbooru:88", tags=["1girl", "ai_generated", "stable_diffusion"])
+    human_post = _make_post(uid="yandere:89", tags=["1girl", "hatsune_miku"])
+    assert filter_post(ai_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.exclude) is False
+    assert filter_post(human_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.exclude) is True
+    assert filter_post(ai_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.only) is True
+    assert filter_post(human_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.only) is False

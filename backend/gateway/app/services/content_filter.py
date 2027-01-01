@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional, Sequence, Set, Tuple
 
 from app.core.schemas import (
+    AiFilterMode,
     ContentRating,
     OrientationFilter,
     SafetyMode,
@@ -119,6 +120,45 @@ _SFW_DISALLOWED_TAGS: frozenset[str] = frozenset(
     }
 )
 
+# Comprehensive AI-generated artwork tags across Danbooru, Gelbooru, Safebooru, Yande.re, Konachan, Xbooru, Rule34, e621
+AI_GENERATED_TAGS: frozenset[str] = frozenset(
+    {
+        "ai-generated",
+        "ai_generated",
+        "ai-assisted",
+        "ai_assisted",
+        "ai_art",
+        "ai-art",
+        "ai_created",
+        "generated_by_ai",
+        "stable_diffusion",
+        "novelai",
+        "nai_diffusion",
+        "midjourney",
+        "niji_journey",
+        "dall-e",
+        "dall_e",
+        "anything_v3",
+        "sdxl",
+        "civitai",
+        "tensor.art",
+        "bing_image_creator",
+        "waifu_diffusion",
+        "comfyui",
+        "automatic1111",
+    }
+)
+
+
+def is_ai_generated_post(post: UnifiedPost) -> bool:
+    for raw in (*post.tags, *post.artists):
+        nt = normalize_tag(raw)
+        if nt in AI_GENERATED_TAGS:
+            return True
+        if nt.startswith("ai_generated") or nt.startswith("ai-generated"):
+            return True
+    return False
+
 
 def normalize_tag(tag: str) -> str:
     return tag.strip().lower().replace(" ", "_")
@@ -229,6 +269,7 @@ def filter_post(
     orientation: OrientationFilter = OrientationFilter.any,
     min_width: Optional[int] = None,
     min_height: Optional[int] = None,
+    ai_filter: AiFilterMode = AiFilterMode.all,
 ) -> bool:
     normalized_tags = {normalize_tag(t) for t in post.tags if t}
 
@@ -244,7 +285,13 @@ def filter_post(
     if safety_mode == SafetyMode.sfw and (normalized_tags & _SFW_DISALLOWED_TAGS):
         return False
 
-    # 3. User soft blacklist & per-query exclude tags
+    # 3. AI-generated artwork filter (exclude / only / all)
+    if ai_filter == AiFilterMode.exclude and is_ai_generated_post(post):
+        return False
+    if ai_filter == AiFilterMode.only and not is_ai_generated_post(post):
+        return False
+
+    # 4. User soft blacklist & per-query exclude tags
     blocked = {normalize_tag(t) for t in soft_blocked_tags if t}
     blocked.update(normalize_tag(t) for t in exclude_tags if t)
     if blocked and (normalized_tags & blocked):

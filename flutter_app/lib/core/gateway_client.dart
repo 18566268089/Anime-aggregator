@@ -123,6 +123,7 @@ class GatewayClient {
     int? minWidth,
     int? minHeight,
     SortOrder sort = SortOrder.newest,
+    AiFilterMode aiFilter = AiFilterMode.all,
     int limit = 40,
     Map<String, String> cursors = const {},
   }) async {
@@ -137,6 +138,7 @@ class GatewayClient {
       if (minWidth != null && minWidth > 0) 'minWidth': minWidth,
       if (minHeight != null && minHeight > 0) 'minHeight': minHeight,
       'sort': sort.name,
+      'aiFilter': aiFilter.name,
       'limit': limit,
       'cursors': cursors,
     };

@@ -121,7 +121,8 @@ class _SearchPageState extends ConsumerState<SearchPage> {
         search.orientation != OrientationFilter.any ||
         search.minWidth != null ||
         search.selectedSources.isNotEmpty ||
-        search.sort != SortOrder.newest;
+        search.sort != SortOrder.newest ||
+        search.aiFilter != AiFilterMode.all;
   }
 
   Future<void> _selectScope(_HomeScope target) async {
@@ -464,6 +465,63 @@ class _SearchPageState extends ConsumerState<SearchPage> {
                             ),
                           ),
                           const Spacer(),
+                          // Quick 1-Tap Exclude-AI Toggle Pill (synced with Filter Sheet)
+                          InkWell(
+                            borderRadius: BorderRadius.circular(10),
+                            onTap: () {
+                              final nextAi =
+                                  search.aiFilter == AiFilterMode.exclude
+                                      ? AiFilterMode.all
+                                      : AiFilterMode.exclude;
+                              ref
+                                  .read(searchProvider.notifier)
+                                  .updateFilters(aiFilter: nextAi);
+                              ref
+                                  .read(searchProvider.notifier)
+                                  .executeSearch(clearExisting: true);
+                            },
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: search.aiFilter == AiFilterMode.exclude
+                                    ? AppColors.emerald.withValues(alpha: 0.18)
+                                    : (search.aiFilter == AiFilterMode.only
+                                        ? AppColors.violetSoft
+                                        : AppColors.bgInput),
+                                borderRadius: BorderRadius.circular(10),
+                                border: Border.all(
+                                  color: search.aiFilter == AiFilterMode.exclude
+                                      ? AppColors.emerald.withValues(alpha: 0.45)
+                                      : (search.aiFilter == AiFilterMode.only
+                                          ? AppColors.violet
+                                          : AppColors.borderSubtle),
+                                ),
+                              ),
+                              child: Text(
+                                search.aiFilter == AiFilterMode.exclude
+                                    ? '已去AI'
+                                    : (search.aiFilter == AiFilterMode.only
+                                        ? '仅AI'
+                                        : '去AI'),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight:
+                                      search.aiFilter != AiFilterMode.all
+                                          ? FontWeight.w600
+                                          : FontWeight.w500,
+                                  color: search.aiFilter == AiFilterMode.exclude
+                                      ? AppColors.emerald
+                                      : (search.aiFilter == AiFilterMode.only
+                                          ? const Color(0xFFC4B5FD)
+                                          : AppColors.textSecondary),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
                           // Independent Blur Toggle (only when not in strict Safe mode)
                           if (scope != _HomeScope.sfw) ...[
                             InkWell(

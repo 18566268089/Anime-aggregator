@@ -6,7 +6,7 @@ from typing import Dict, List, Optional, Tuple
 import httpx
 
 from app.core.config import Settings
-from app.core.schemas import ContentRating, SafetyMode, UnifiedPost
+from app.core.schemas import AiFilterMode, ContentRating, SafetyMode, UnifiedPost
 
 
 class WallhavenAdapter:
@@ -73,7 +73,11 @@ class WallhavenAdapter:
         credentials: Dict[str, str],
         timeout_seconds: float,
         requested_ratings: Optional[List[ContentRating]] = None,
+        ai_filter: AiFilterMode = AiFilterMode.all,
     ) -> Tuple[List[UnifiedPost], Optional[str]]:
+        if ai_filter == AiFilterMode.only:
+            # Wallhaven search API does not offer an AI-only filter mode
+            return [], None
         api_key = (credentials.get("api_key") or "").strip()
         # Wallhaven uses space-separated natural words; convert underscores to spaces
         q_parts: List[str] = []
@@ -89,6 +93,7 @@ class WallhavenAdapter:
         params: Dict[str, str] = {
             "categories": "010",  # Anime category focus
             "purity": self._purity_mask(safety_mode, bool(api_key), requested_ratings),
+            "ai_art_filter": "1" if ai_filter == AiFilterMode.exclude else "0",
             "sorting": "date_added",
             "order": "desc",
             "page": str(max(1, page)),

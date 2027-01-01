@@ -46,6 +46,12 @@ class SortOrder(str, Enum):
     random = "random"
 
 
+class AiFilterMode(str, Enum):
+    all = "all"
+    exclude = "exclude"
+    only = "only"
+
+
 class AltSource(CamelModel):
     source: str
     post_url: str
@@ -93,6 +99,7 @@ class SearchRequest(CamelModel):
     min_width: Optional[int] = Field(default=None, ge=0)
     min_height: Optional[int] = Field(default=None, ge=0)
     sort: SortOrder = SortOrder.newest
+    ai_filter: AiFilterMode = AiFilterMode.all
     limit: int = Field(default=40, ge=1, le=100)
     cursors: Dict[str, str] = Field(default_factory=dict)
 

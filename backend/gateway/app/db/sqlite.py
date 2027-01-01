@@ -578,3 +578,14 @@ class Database:
                 if not remaining.strip():
                     break
         return matched if len(matched) >= 2 else []
+
+    async def save_tag_alias(self, alias_text: str, booru_tag: str) -> None:
+        clean_alias = alias_text.strip().lower()
+        clean_tag = booru_tag.strip().lower()
+        if not clean_alias or not clean_tag or is_hard_blacklisted_tag(clean_tag):
+            return
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO tag_aliases(alias_text, booru_tag, pixiv_keyword) VALUES (?, ?, ?)",
+            (clean_alias, clean_tag, alias_text.strip()),
+        )
+        await self.conn.commit()

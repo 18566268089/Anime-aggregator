@@ -34,6 +34,7 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
   late bool _blurMask;
   late OrientationFilter _orientation;
   late SortOrder _sort;
+  late AiFilterMode _aiFilter;
   int? _minWidth;
   int? _minHeight;
   late List<String> _selectedSources;
@@ -55,6 +56,7 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
     _blurMask = settings.blurMaskEnabled;
     _orientation = search.orientation;
     _sort = search.sort;
+    _aiFilter = search.aiFilter;
     _minWidth = search.minWidth;
     _minHeight = search.minHeight;
     _selectedSources = List<String>.from(search.selectedSources);
@@ -66,6 +68,7 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
       _blurMask = true;
       _orientation = OrientationFilter.any;
       _sort = SortOrder.newest;
+      _aiFilter = AiFilterMode.all;
       _minWidth = null;
       _minHeight = null;
       _selectedSources = [];
@@ -88,6 +91,7 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
             minHeight: _minHeight,
             clearMinRes: _minWidth == null,
             sort: _sort,
+            aiFilter: _aiFilter,
             selectedSources: _selectedSources,
           );
     } else {
@@ -100,6 +104,7 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
             minHeight: _minHeight,
             clearMinRes: _minWidth == null,
             sort: _sort,
+            aiFilter: _aiFilter,
             selectedSources: _selectedSources,
           );
     }
@@ -267,7 +272,36 @@ class _AdvancedFilterSheetState extends ConsumerState<_AdvancedFilterSheet> {
 
                 const SizedBox(height: 12),
 
-                // 2. Sort Order
+                // 2. AI Artwork Filter Card
+                _FilterCard(
+                  title: 'AI 生成作品筛选',
+                  trailingText: '支持剔除 AI 绘图标注作品',
+                  child: Row(
+                    children: AiFilterMode.values.map((m) {
+                      final active = _aiFilter == m;
+                      final icon = switch (m) {
+                        AiFilterMode.all => Icons.all_inclusive_rounded,
+                        AiFilterMode.exclude => Icons.brush_rounded,
+                        AiFilterMode.only => Icons.auto_awesome_rounded,
+                      };
+                      return Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          child: _OptionPill(
+                            icon: icon,
+                            label: m.labelZh,
+                            selected: active,
+                            onTap: () => setState(() => _aiFilter = m),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                ),
+
+                const SizedBox(height: 12),
+
+                // 3. Sort Order
                 _FilterCard(
                   title: '排序方式',
                   child: Row(

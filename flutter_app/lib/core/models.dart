@@ -109,6 +109,23 @@ enum SortOrder {
   }
 }
 
+enum AiFilterMode {
+  all,
+  exclude,
+  only;
+
+  String get labelZh {
+    switch (this) {
+      case AiFilterMode.all:
+        return '不限';
+      case AiFilterMode.exclude:
+        return '排除 AI';
+      case AiFilterMode.only:
+        return '仅看 AI';
+    }
+  }
+}
+
 class AltSource {
   final String source;
   final String postUrl;

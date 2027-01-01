@@ -260,6 +260,7 @@ class SearchState {
   final int? minWidth;
   final int? minHeight;
   final SortOrder sort;
+  final AiFilterMode aiFilter;
   final List<UnifiedPost> items;
   final Map<String, String> nextCursors;
   final List<SearchWarning> warnings;
@@ -281,6 +282,7 @@ class SearchState {
     this.minWidth,
     this.minHeight,
     this.sort = SortOrder.newest,
+    this.aiFilter = AiFilterMode.all,
     this.items = const [],
     this.nextCursors = const {},
     this.warnings = const [],
@@ -304,6 +306,7 @@ class SearchState {
     bool clearMinRes = false,
     int? minHeight,
     SortOrder? sort,
+    AiFilterMode? aiFilter,
     List<UnifiedPost>? items,
     Map<String, String>? nextCursors,
     List<SearchWarning>? warnings,
@@ -327,6 +330,7 @@ class SearchState {
       minWidth: clearMinRes ? null : (minWidth ?? this.minWidth),
       minHeight: clearMinRes ? null : (minHeight ?? this.minHeight),
       sort: sort ?? this.sort,
+      aiFilter: aiFilter ?? this.aiFilter,
       items: items ?? this.items,
       nextCursors: nextCursors ?? this.nextCursors,
       warnings: warnings ?? this.warnings,
@@ -380,6 +384,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
     int? minHeight,
     bool clearMinRes = false,
     SortOrder? sort,
+    AiFilterMode? aiFilter,
   }) {
     state = state.copyWith(
       selectedSources: selectedSources,
@@ -389,6 +394,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
       minHeight: minHeight,
       clearMinRes: clearMinRes,
       sort: sort,
+      aiFilter: aiFilter,
     );
   }
 
@@ -418,6 +424,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
         minWidth: state.minWidth,
         minHeight: state.minHeight,
         sort: state.sort,
+        aiFilter: state.aiFilter,
         limit: 40,
       );
       state = state.copyWith(
@@ -453,6 +460,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
         minWidth: state.minWidth,
         minHeight: state.minHeight,
         sort: state.sort,
+        aiFilter: state.aiFilter,
         limit: 40,
         cursors: state.nextCursors,
       );

@@ -8,10 +8,13 @@ import time
 from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urlencode
 
+import httpx
+
 from app.adapters.booru_client import BooruBridgeClient
 from app.adapters.wallhaven_adapter import WallhavenAdapter
 from app.core.config import Settings
 from app.core.schemas import (
+    AiFilterMode,
     ContentRating,
     SafetyMode,
     SearchRequest,
@@ -193,6 +196,79 @@ class AggregatorService:
         rewritten.original_url = self._make_proxy_url(post.original_url, post.source, "original")
         return rewritten
 
+    async def _translate_non_ascii_to_tag(self, term: str) -> Optional[str]:
+        """Auto-translates unknown Chinese/Japanese query terms to English Booru tags and caches them in SQLite."""
+        # Detect Japanese kana vs Chinese
+        has_kana = any("\u3040" <= ch <= "\u30ff" for ch in term)
+        src_lang = "ja" if has_kana else "zh-CN"
+        translated: str = ""
+
+        async with httpx.AsyncClient(
+            proxy=self.settings.effective_proxy,
+            timeout=httpx.Timeout(4.0, connect=2.5),
+            headers={"User-Agent": "AnimeAggregator/2.0"},
+        ) as client:
+            # Provider 1: MyMemory (reliable over shared VPN nodes, no 429)
+            try:
+                resp = await client.get(
+                    "https://api.mymemory.translated.net/get",
+                    params={"q": term, "langpair": f"{src_lang}|en"},
+                )
+                if resp.status_code == 200:
+                    candidate = (
+                        (resp.json() or {})
+                        .get("responseData", {})
+                        .get("translatedText", "")
+                        .strip()
+                    )
+                    if candidate and candidate.isascii() and "MYMEMORY WARNING" not in candidate.upper():
+                        translated = candidate
+            except Exception:
+                pass
+
+            # Provider 2: Google Translate public gtx endpoint fallback
+            if not translated:
+                try:
+                    resp = await client.get(
+                        "https://translate.googleapis.com/translate_a/single",
+                        params={
+                            "client": "gtx",
+                            "sl": "auto",
+                            "tl": "en",
+                            "dt": "t",
+                            "q": term,
+                        },
+                    )
+                    if resp.status_code == 200:
+                        payload = resp.json()
+                        candidate = "".join(
+                            seg[0] for seg in (payload[0] or []) if seg and seg[0]
+                        ).strip()
+                        if candidate and candidate.isascii():
+                            translated = candidate
+                except Exception:
+                    pass
+
+        if not translated:
+            return None
+
+        # Strip leading English articles ("the ", "a ", "an ") before building Booru slug
+        cleaned_en = re.sub(r"^(the|a|an)\s+", "", translated.strip(), flags=re.IGNORECASE)
+        slug = re.sub(r"[^a-zA-Z0-9]+", "_", cleaned_en.lower()).strip("_")
+        if not slug:
+            return None
+
+        # Resolve exact popular Booru tag via autocomplete if available
+        try:
+            ac = await self.booru_client.autocomplete(slug, limit=3)
+            if ac and ac[0].tag:
+                slug = ac[0].tag
+        except Exception:
+            pass
+
+        await self.db.save_tag_alias(term, slug)
+        return slug
+
     async def _resolve_aliases(self, tags: List[str]) -> Tuple[List[str], bool]:
         resolved: List[str] = []
         changed = False
@@ -202,7 +278,7 @@ class AggregatorService:
                 continue
             if cleaned != t:
                 changed = True
-            # First try unspaced Chinese compound split (e.g. "初音白丝" -> ["hatsune_miku", "white_thighhighs"])
+            # 1. Unspaced Chinese compound split (e.g. "初音白丝")
             compound = await self.db.resolve_compound_aliases(cleaned)
             if compound:
                 for ctag in compound:
@@ -210,15 +286,24 @@ class AggregatorService:
                         resolved.append(ctag)
                 changed = True
                 continue
+            # 2. Local dictionary (exact / prefix / substring)
             mapped = await self.db.resolve_alias(cleaned)
             if mapped:
                 if mapped not in resolved:
                     resolved.append(mapped)
                 if mapped != cleaned.lower():
                     changed = True
-            else:
-                if cleaned not in resolved:
-                    resolved.append(cleaned)
+                continue
+            # 3. Auto-translate unknown non-ASCII (Chinese/Japanese) query term -> English Booru tag
+            if not cleaned.isascii():
+                translated_tag = await self._translate_non_ascii_to_tag(cleaned)
+                if translated_tag:
+                    if translated_tag not in resolved:
+                        resolved.append(translated_tag)
+                    changed = True
+                    continue
+            if cleaned not in resolved:
+                resolved.append(cleaned)
         return resolved, changed
 
     async def _query_single_source(
@@ -230,6 +315,7 @@ class AggregatorService:
         exclude_tags: List[str],
         safety_mode: SafetyMode,
         requested_ratings: List[ContentRating],
+        ai_filter: AiFilterMode,
         page: int,
         per_source_limit: int,
     ) -> Tuple[str, List[UnifiedPost], Optional[str], Optional[SearchWarning]]:
@@ -262,6 +348,7 @@ class AggregatorService:
                         credentials=creds,
                         timeout_seconds=timeout,
                         requested_ratings=requested_ratings,
+                        ai_filter=ai_filter,
                     ),
                     timeout=timeout + 0.5,
                 )
@@ -282,6 +369,13 @@ class AggregatorService:
                 upstream_tags = list(include_tags)
                 if rating_tag:
                     upstream_tags.append(rating_tag)
+                if ai_filter == AiFilterMode.only:
+                    ai_tag = "ai_generated" if site_key in ("gelbooru", "rule34", "safebooru", "xbooru") else "ai-generated"
+                    if ai_tag not in upstream_tags:
+                        upstream_tags.append(ai_tag)
+                elif ai_filter == AiFilterMode.exclude:
+                    upstream_tags.append("-ai-generated")
+                    upstream_tags.append("-ai_generated")
                 for ex in exclude_tags[:5]:
                     upstream_tags.append(f"-{ex}")
 
@@ -377,6 +471,7 @@ class AggregatorService:
                     "w": req.min_width,
                     "h": req.min_height,
                     "so": req.sort.value,
+                    "ai": req.ai_filter.value,
                     "l": req.limit,
                     "c": req.cursors,
                 },
@@ -476,6 +571,7 @@ class AggregatorService:
                         exclude_tags=clean_exc,
                         safety_mode=safety_mode,
                         requested_ratings=requested_ratings,
+                        ai_filter=req.ai_filter,
                         page=page,
                         per_source_limit=per_source_limit,
                     )
@@ -514,6 +610,7 @@ class AggregatorService:
                     orientation=req.orientation,
                     min_width=req.min_width,
                     min_height=req.min_height,
+                    ai_filter=req.ai_filter,
                 ):
                     filt.append(p)
                 else:

@@ -727,6 +727,9 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         _token: str = Depends(require_token),
         c: AppContainer = Depends(get_container),
     ) -> GalleryDetailResponse:
+        # Backward compatibility for v3.0.0/v3.0.1 clients that don't pass `?source=`
+        if source == "ehentai" and token in ("yandere_pool", "konachan_pool", "imhentai"):
+            source = token
         effective_mode = safety_mode or await c.db.get_safety_mode()
         site_map = await c.db.get_site_runtime_map()
         eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
@@ -777,6 +780,38 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         _token: str = Depends(require_token),
         c: AppContainer = Depends(get_container),
     ) -> GalleryPageImageResponse:
+        # Backward compatibility for v3.0.0/v3.0.1 clients opening multi-source galleries
+        if ":" in page_token and len(page_token.split(":")) == 4:
+            srv, d, lid, ext = page_token.split(":")
+            raw_img_url = f"https://m{srv}.imhentai.xxx/{d}/{lid}/{page_num}.{ext}"
+            proxied_url = c.aggregator._make_proxy_url(raw_img_url, "imhentai", "sample")
+            return GalleryPageImageResponse(gid=gid, page_num=page_num, image_url=proxied_url)
+        if page_token.isdigit():
+            # Moebooru pool post ID (yandere / konachan)
+            for src in ("yandere_pool", "konachan_pool"):
+                cached_pool = c.multi_gallery._pool_cache.get((src, gid))
+                if cached_pool:
+                    for post in cached_pool[1].get("posts") or []:
+                        if str(post.get("id")) == page_token:
+                            raw_img_url = str(post.get("sample_url") or post.get("file_url") or "")
+                            if raw_img_url.startswith("//"):
+                                raw_img_url = f"https:{raw_img_url}"
+                            if raw_img_url:
+                                p_src = "konachan" if src == "konachan_pool" else "yandere"
+                                proxied_url = c.aggregator._make_proxy_url(raw_img_url, p_src, "sample")
+                                return GalleryPageImageResponse(gid=gid, page_num=page_num, image_url=proxied_url)
+            # Fallback: fetch Yande.re pool detail directly
+            detail = await c.multi_gallery.get_moebooru_pool_detail(
+                source="yandere_pool",
+                gid=gid,
+                safety_mode=SafetyMode.nsfw,
+                soft_blocked_tags=[],
+            )
+            for pg in detail.pages:
+                if pg.page_token == page_token and pg.image_url:
+                    proxied_url = c.aggregator._make_proxy_url(pg.image_url, "yandere", "sample")
+                    return GalleryPageImageResponse(gid=gid, page_num=page_num, image_url=proxied_url)
+
         site_map = await c.db.get_site_runtime_map()
         eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
         try:

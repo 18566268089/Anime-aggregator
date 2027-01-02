@@ -210,6 +210,18 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
     }
   }
 
+  Future<void> setHardBlacklistEnabled(bool enabled) async {
+    try {
+      final client = _ref.read(gatewayClientProvider);
+      final updated = await client.updateSettings(
+        hardBlacklistEnabled: enabled,
+      );
+      state = state.copyWith(data: updated, error: null);
+    } catch (e) {
+      state = state.copyWith(error: e.toString());
+    }
+  }
+
   Future<void> updateSite({
     required String siteKey,
     bool? enabled,

@@ -173,8 +173,8 @@ flowchart LR
   - `SFW 安全模式`：网关物理过滤，仅输出 `general`，不回传任何敏感缩略图 URL。
   - `混合模式`：`questionable / explicit` 默认模糊遮罩，点击临时解锁查看。
   - `全量模式`：直接显示全部内容（Windows 支持快捷键一键切回安全模式）。
-- **硬编码全局黑名单（Hard Blacklist）**：
-  - 无论搜一般向还是成人向，后端强制剔除涉及未成年外观色情、真实人物 Deepfake 换脸、极端血腥虐杀等高危违禁标签；**不接入搬运未授权付费墙内容的盗版站**。
+- **后端全局硬黑名单（Hard Blacklist，默认开启）**：
+  - 默认无论搜一般向还是成人向，后端强制剔除涉及未成年外观色情、真实人物 Deepfake 换脸、极端血腥虐杀等高危违禁标签；可通过 `HARD_BLACKLIST_ENABLED=false` 或设置接口 `hardBlacklistEnabled` 关闭，关闭后安全分级隔离仍然生效。**不接入搬运未授权付费墙内容的盗版站**。
 
 ### 4.4 本地图片代理与磁盘缓存控制
 
@@ -226,7 +226,7 @@ CREATE TABLE site_configs (
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
--- 2. 全局屏蔽词（hard 不可关闭，soft 用户可增删）
+-- 2. 全局屏蔽词（hard 默认开启、可通过设置关闭；soft 用户可增删）
 CREATE TABLE blocked_tags (
     tag TEXT PRIMARY KEY,
     level TEXT NOT NULL CHECK(level IN ('hard', 'soft')),

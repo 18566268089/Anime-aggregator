@@ -45,7 +45,7 @@ class MultiGalleryAdapter:
       - `yandere_pool`: Yande.re Pools (high-res artbooks, scans, doujinshi via files.yande.re)
       - `konachan_pool`: Konachan Pools (high-res CG & wallpaper sets via konachan.com/.net)
       - `imhentai`: IMHentai manga & doujinshi galleries (via m*.imhentai.xxx port 443 CDN)
-    All sources strictly enforce immutable HARD_BLACKLIST and 3-tier SafetyMode isolation.
+    All sources enforce the hard blacklist (when enabled) and 3-tier SafetyMode isolation.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -430,7 +430,7 @@ class MultiGalleryAdapter:
                 tags.append(txt.lower())
 
         if _is_gallery_hard_blocked(title, tags):
-            raise PermissionError("该图集命中不可关闭全局安全黑名单，已拦截。")
+            raise PermissionError("该图集命中全局硬黑名单，已拦截。")
 
         soft_set = {normalize_tag(t) for t in soft_blocked_tags if t.strip()}
         if soft_set and any(normalize_tag(t) in soft_set for t in tags):

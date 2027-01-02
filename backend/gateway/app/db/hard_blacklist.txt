@@ -1,6 +1,7 @@
-# Immutable Global Hard Blacklist (Compliance & Safety Baseline)
-# Lines starting with # are comments. This list is ALWAYS enforced in backend code
-# across all safety modes (sfw, mixed, nsfw) and cannot be disabled via API or UI.
+# Global Hard Blacklist (default safety baseline)
+# Lines starting with # are comments. This list is enforced by default across
+# all safety modes (sfw, mixed, nsfw); it can be disabled with
+# HARD_BLACKLIST_ENABLED=false or the hardBlacklistEnabled settings flag.
 
 # Underage / minor-appearing sexual content
 loli

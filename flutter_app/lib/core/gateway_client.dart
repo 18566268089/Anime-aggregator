@@ -203,6 +203,7 @@ class GatewayClient {
   Future<AppSettingsModel> updateSettings({
     SafetyMode? safetyMode,
     List<String>? softBlockedTags,
+    bool? hardBlacklistEnabled,
     List<Map<String, dynamic>>? sites,
   }) async {
     final resp = await _dio.put<Map<String, dynamic>>(
@@ -210,6 +211,7 @@ class GatewayClient {
       data: {
         if (safetyMode != null) 'safetyMode': safetyMode.name,
         'softBlockedTags': ?softBlockedTags,
+        'hardBlacklistEnabled': ?hardBlacklistEnabled,
         'sites': ?sites,
       },
     );

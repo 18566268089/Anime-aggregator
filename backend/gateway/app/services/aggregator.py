@@ -518,7 +518,7 @@ class AggregatorService:
                 SearchWarning(
                     source="safety_guard",
                     code="hard_blacklist_rejected",
-                    message="Blocked prohibited query tags by immutable global safety policy.",
+                    message="Blocked prohibited query tags by the hard blacklist.",
                 )
             )
             if not clean_inc:

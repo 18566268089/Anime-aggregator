@@ -11,7 +11,8 @@ from app.core.schemas import (
     UnifiedPost,
 )
 
-# Code-level immutable hard blacklist baseline (cannot be disabled at runtime or via DB)
+# Code-level hard blacklist baseline (enabled by default; can be disabled via
+# configuration or the runtime settings API).
 _CODE_HARD_BLACKLIST: frozenset[str] = frozenset(
     {
         "loli",
@@ -178,8 +179,24 @@ def _load_hard_blacklist_from_file() -> frozenset[str]:
 
 HARD_BLACKLIST: frozenset[str] = _load_hard_blacklist_from_file()
 
+# Runtime enforcement switch. The gateway seeds this from
+# Settings.hard_blacklist_enabled and updates it through PUT /api/v1/settings
+# (persisted in SQLite app_settings).
+_hard_blacklist_enabled: bool = True
+
+
+def set_hard_blacklist_enabled(enabled: bool) -> None:
+    global _hard_blacklist_enabled
+    _hard_blacklist_enabled = bool(enabled)
+
+
+def is_hard_blacklist_enabled() -> bool:
+    return _hard_blacklist_enabled
+
 
 def is_hard_blacklisted_tag(tag: str) -> bool:
+    if not _hard_blacklist_enabled:
+        return False
     norm = normalize_tag(tag)
     if not norm:
         return False
@@ -273,7 +290,7 @@ def filter_post(
 ) -> bool:
     normalized_tags = {normalize_tag(t) for t in post.tags if t}
 
-    # 1. Immutable hard blacklist — ALWAYS enforced first, cannot be bypassed
+    # 1. Hard blacklist (enabled by default, optional via settings)
     if contains_hard_blacklisted_tags(normalized_tags):
         return False
 

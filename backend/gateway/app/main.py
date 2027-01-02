@@ -53,7 +53,9 @@ from app.services.aggregator import AggregatorService
 from app.services.content_filter import (
     HARD_BLACKLIST,
     contains_hard_blacklisted_tags,
+    is_hard_blacklist_enabled,
     is_hard_blacklisted_tag,
+    set_hard_blacklist_enabled,
 )
 from app.services.image_proxy import ImageProxyService
 from app.services.phash import compute_phash_hex
@@ -103,6 +105,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await container.db.connect()
+        set_hard_blacklist_enabled(await container.db.get_hard_blacklist_enabled())
         container.artist_sync.start_background_loop()
         app.state.container = container
         try:
@@ -453,6 +456,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             safety_mode=await c.db.get_safety_mode(),
             soft_blocked_tags=await c.db.get_soft_blocked_tags(),
             hard_blacklist_count=len(HARD_BLACKLIST),
+            hard_blacklist_enforced=is_hard_blacklist_enabled(),
             sites=await c.db.get_site_configs(),
             cache_stats=c.image_proxy.get_cache_stats(),
         )
@@ -467,6 +471,9 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             await c.db.set_safety_mode(req.safety_mode)
         if req.soft_blocked_tags is not None:
             await c.db.replace_soft_blocked_tags(req.soft_blocked_tags)
+        if req.hard_blacklist_enabled is not None:
+            await c.db.set_hard_blacklist_enabled(req.hard_blacklist_enabled)
+            set_hard_blacklist_enabled(req.hard_blacklist_enabled)
         if req.sites:
             await c.db.update_site_configs(req.sites)
         c.aggregator.invalidate_caches()

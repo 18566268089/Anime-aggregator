@@ -619,35 +619,55 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.all(11),
-                    decoration: BoxDecoration(
-                      color: AppColors.emerald.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppColors.emerald.withValues(alpha: 0.3),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      '后端硬黑名单（${data?.hardBlacklistCount ?? 0} 条）',
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.lock_rounded,
-                          size: 17,
-                          color: AppColors.emerald,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            '后端合规硬黑名单（已锁定不可关闭 · ${data?.hardBlacklistCount ?? 48} 条）',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.emerald,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                    subtitle: Text(
+                      (data?.hardBlacklistEnforced ?? true)
+                          ? '当前已启用：强制屏蔽未成年、极端暴力、Deepfake 等标签'
+                          : '当前已关闭：后端不再执行硬黑名单拦截',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textMuted,
+                      ),
                     ),
+                    value: data?.hardBlacklistEnforced ?? true,
+                    onChanged: data == null
+                        ? null
+                        : (value) async {
+                            if (!value) {
+                              final ok = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: const Text('关闭硬黑名单？'),
+                                  content: const Text(
+                                    '关闭后，后端将不再过滤涉未成年、极端血腥、真实人物换脸等硬黑名单标签。请确认你了解并自行承担相关风险。',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.of(ctx).pop(false),
+                                      child: const Text('取消'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.of(ctx).pop(true),
+                                      child: const Text('确认关闭'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (ok != true || !mounted) return;
+                            }
+                            await ref
+                                .read(settingsProvider.notifier)
+                                .setHardBlacklistEnabled(value);
+                          },
                   ),
                   const SizedBox(height: 12),
                   Row(

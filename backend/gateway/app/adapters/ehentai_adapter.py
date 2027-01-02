@@ -61,7 +61,7 @@ class EHentaiAdapter:
     E-Hentai / ExHentai gallery search, metadata (`gdata` API), and manga page image resolver.
     - Works without login on `e-hentai.org` (through local proxy).
     - Automatically switches to `exhentai.org` when `ipb_member_id`, `ipb_pass_hash`, and `igneous` cookies are set.
-    - Enforces immutable HARD_BLACKLIST and SafetyMode isolation on all galleries.
+    - Enforces the hard blacklist (when enabled) and SafetyMode isolation on all galleries.
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -224,7 +224,7 @@ class EHentaiAdapter:
         raw_tags = [str(t) for t in (g.get("tags") or [])]
 
         if _is_gallery_hard_blocked(f"{title} {title_jpn}", raw_tags):
-            raise PermissionError("Gallery blocked by immutable safety policy.")
+            raise PermissionError("Gallery blocked by the hard blacklist.")
 
         rating = _gallery_rating(category, raw_tags)
         if safety_mode == SafetyMode.sfw and rating != ContentRating.general:

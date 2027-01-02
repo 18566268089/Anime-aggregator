@@ -211,7 +211,26 @@ class Database:
             (SafetyMode.sfw.value,),
         )
 
-        # 2. Seed site configs
+        # 2. Hard blacklist runtime toggle. An explicitly configured value
+        # (env / constructor) always wins; otherwise seed ON and let the
+        # settings API persist changes.
+        hard_enabled_value = "1" if self.settings.hard_blacklist_enabled else "0"
+        if "hard_blacklist_enabled" in self.settings.model_fields_set:
+            await self.conn.execute(
+                """
+                INSERT INTO app_settings(key, value, updated_at)
+                VALUES ('hard_blacklist_enabled', ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+                """,
+                (hard_enabled_value,),
+            )
+        else:
+            await self.conn.execute(
+                "INSERT OR IGNORE INTO app_settings(key, value) VALUES ('hard_blacklist_enabled', ?)",
+                (hard_enabled_value,),
+            )
+
+        # 3. Seed site configs
         for meta in SITE_CATALOG:
             env_creds = self._env_credentials_for(meta.site_key)
             creds_json = json.dumps(env_creds) if env_creds else None
@@ -230,14 +249,14 @@ class Database:
                 ),
             )
 
-        # 3. Always force-sync immutable hard blacklist into DB as level='hard'
+        # 4. Keep the hard blacklist synced into DB as level='hard'
         for tag in HARD_BLACKLIST:
             await self.conn.execute(
                 "INSERT OR REPLACE INTO blocked_tags(tag, level) VALUES (?, 'hard')",
                 (tag,),
             )
 
-        # 4. Seed starter tag aliases
+        # 5. Seed starter tag aliases
         await self.conn.executemany(
             "INSERT OR IGNORE INTO tag_aliases(alias_text, booru_tag, pixiv_keyword) VALUES (?, ?, ?)",
             DEFAULT_TAG_ALIASES,
@@ -266,6 +285,26 @@ class Database:
         )
         await self.conn.commit()
 
+    async def get_hard_blacklist_enabled(self) -> bool:
+        cursor = await self.conn.execute(
+            "SELECT value FROM app_settings WHERE key = 'hard_blacklist_enabled'"
+        )
+        row = await cursor.fetchone()
+        if not row:
+            return self.settings.hard_blacklist_enabled
+        return str(row["value"]).strip().lower() in ("1", "true", "yes", "on")
+
+    async def set_hard_blacklist_enabled(self, enabled: bool) -> None:
+        await self.conn.execute(
+            """
+            INSERT INTO app_settings(key, value, updated_at)
+            VALUES ('hard_blacklist_enabled', ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=CURRENT_TIMESTAMP
+            """,
+            ("1" if enabled else "0",),
+        )
+        await self.conn.commit()
+
     async def get_soft_blocked_tags(self) -> List[str]:
         cursor = await self.conn.execute(
             "SELECT tag FROM blocked_tags WHERE level = 'soft' ORDER BY tag ASC"
@@ -274,7 +313,7 @@ class Database:
         return [r["tag"] for r in rows]
 
     async def replace_soft_blocked_tags(self, tags: List[str]) -> List[str]:
-        """Replaces ONLY soft-level blocked tags. Hard-level tags are immutable and untouched."""
+        """Replaces ONLY soft-level blocked tags. Hard-level tags are left untouched."""
         cleaned: List[str] = []
         for raw in tags:
             nt = normalize_tag(raw)

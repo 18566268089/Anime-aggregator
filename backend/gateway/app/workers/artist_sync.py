@@ -25,7 +25,7 @@ class ArtistSyncWorker:
     Background scheduler & on-demand sync engine for followed artists across
     Pixiv, X (Twitter), and Booru sites (Danbooru, Yande.re, Safebooru, Konachan, Gelbooru).
     Automatically enriches untagged Pixiv/X posts via local WD14 ONNX Tagger when ready,
-    computes visual pHash, and enforces immutable hard blacklist before saving.
+    computes visual pHash, and enforces the hard blacklist before saving.
     """
 
     def __init__(

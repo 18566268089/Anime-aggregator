@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -169,7 +169,7 @@ class SettingsResponse(CamelModel):
     safety_mode: SafetyMode
     soft_blocked_tags: List[str]
     hard_blacklist_count: int
-    hard_blacklist_enforced: Literal[True] = True
+    hard_blacklist_enforced: bool = True
     sites: List[SiteConfigItem]
     cache_stats: Dict[str, Any] = Field(default_factory=dict)
 
@@ -177,6 +177,7 @@ class SettingsResponse(CamelModel):
 class SettingsUpdateRequest(CamelModel):
     safety_mode: Optional[SafetyMode] = None
     soft_blocked_tags: Optional[List[str]] = None
+    hard_blacklist_enabled: Optional[bool] = None
     sites: Optional[List[SiteConfigUpdate]] = None
 
 

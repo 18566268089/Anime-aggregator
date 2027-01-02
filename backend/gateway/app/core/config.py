@@ -53,10 +53,15 @@ class Settings(BaseSettings):
     # Per-source request timeout in seconds
     source_timeout_seconds: float = 2.8
 
+    # Hard blacklist enforcement (default ON). Setting HARD_BLACKLIST_ENABLED=false
+    # turns off the built-in safety baseline; it can also be toggled at runtime
+    # through PUT /api/v1/settings (hardBlacklistEnabled).
+    hard_blacklist_enabled: bool = True
+
     # GitHub self-update hosting
     github_repo: str = "18566268089/Anime-aggregator"
     github_branch: str = "main"
-    app_version: str = "3.0.2"
+    app_version: str = "3.0.3"
 
     # Phase 3: WD14 ONNX Tagger + Pixiv + X + ExHentai
     wd14_model_dir: str = str(GATEWAY_DIR / "models_onnx")

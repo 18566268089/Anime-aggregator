@@ -17,7 +17,10 @@ from app.services.aggregator import apply_danbooru_two_tag_strategy
 from app.services.content_filter import (
     HARD_BLACKLIST,
     contains_hard_blacklisted_tags,
+    filter_post,
+    is_hard_blacklist_enabled,
     is_hard_blacklisted_tag,
+    set_hard_blacklist_enabled,
 )
 from app.services.dedup import deduplicate_posts
 from app.services.image_proxy import convert_to_webp_thumbnail, validate_proxy_target_url
@@ -68,6 +71,30 @@ def test_hard_blacklist_matching_and_no_false_positives():
     assert is_hard_blacklisted_tag("hatsune_miku") is False
     assert contains_hard_blacklisted_tags(["1girl", "lollipop", "blue_hair"]) is False
     assert contains_hard_blacklisted_tags(["1girl", "guro"]) is True
+
+
+def test_hard_blacklist_can_be_disabled():
+    assert is_hard_blacklist_enabled() is True
+    post = _make_post(
+        uid="danbooru:777",
+        rating=ContentRating.explicit,
+        tags=["1girl", "loli"],
+    )
+    assert filter_post(post, safety_mode=SafetyMode.nsfw, soft_blocked_tags=set()) is False
+
+    set_hard_blacklist_enabled(False)
+    try:
+        assert is_hard_blacklist_enabled() is False
+        assert is_hard_blacklisted_tag("loli") is False
+        assert contains_hard_blacklisted_tags(["1girl", "guro"]) is False
+        assert filter_post(post, safety_mode=SafetyMode.nsfw, soft_blocked_tags=set()) is True
+        # SFW rating isolation keeps working independently of the toggle
+        assert filter_post(post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set()) is False
+    finally:
+        set_hard_blacklist_enabled(True)
+
+    assert is_hard_blacklist_enabled() is True
+    assert is_hard_blacklisted_tag("loli") is True
 
 
 def test_danbooru_two_tag_strategy():
@@ -482,3 +509,74 @@ async def test_phase3_artists_and_wd14_endpoints(tmp_path):
             assert pkce_body["stateId"]
             assert "code_challenge=" in pkce_body["loginUrl"]
             assert container.pixiv.extract_oauth_code("pixiv://account/login?code=abc_123&via=login") == "abc_123"
+
+
+@pytest.mark.asyncio
+async def test_hard_blacklist_toggle_api_and_env_default(tmp_path):
+    headers = {"X-API-Token": "toggle-secret"}
+    base_kwargs = {
+        "api_token": "toggle-secret",
+        "image_cache_dir": str(tmp_path / "cache"),
+        "booru_bridge_url": "http://127.0.0.1:39999",
+    }
+
+    # Explicit config/env value disables the hard blacklist on startup
+    env_settings = Settings(
+        sqlite_db_path=str(tmp_path / "env.db"),
+        hard_blacklist_enabled=False,
+        **base_kwargs,
+    )
+    env_app = create_app(env_settings)
+    try:
+        async with env_app.router.lifespan_context(env_app):
+            transport = httpx.ASGITransport(app=env_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                s = await client.get("/api/v1/settings", headers=headers)
+                assert s.status_code == 200
+                assert s.json()["hardBlacklistEnforced"] is False
+                assert is_hard_blacklisted_tag("loli") is False
+                # Re-enable through the settings API
+                upd = await client.put(
+                    "/api/v1/settings",
+                    headers=headers,
+                    json={"hardBlacklistEnabled": True},
+                )
+                assert upd.status_code == 200
+                assert upd.json()["hardBlacklistEnforced"] is True
+                assert is_hard_blacklisted_tag("loli") is True
+    finally:
+        set_hard_blacklist_enabled(True)
+
+    # Runtime toggle persists in SQLite across restarts
+    runtime_settings = Settings(
+        sqlite_db_path=str(tmp_path / "runtime.db"),
+        **base_kwargs,
+    )
+    runtime_app = create_app(runtime_settings)
+    try:
+        async with runtime_app.router.lifespan_context(runtime_app):
+            transport = httpx.ASGITransport(app=runtime_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                s = await client.get("/api/v1/settings", headers=headers)
+                assert s.json()["hardBlacklistEnforced"] is True
+                upd = await client.put(
+                    "/api/v1/settings",
+                    headers=headers,
+                    json={"hardBlacklistEnabled": False},
+                )
+                assert upd.json()["hardBlacklistEnforced"] is False
+
+        restarted_app = create_app(runtime_settings)
+        async with restarted_app.router.lifespan_context(restarted_app):
+            transport = httpx.ASGITransport(app=restarted_app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+                s2 = await client.get("/api/v1/settings", headers=headers)
+                assert s2.json()["hardBlacklistEnforced"] is False
+                upd2 = await client.put(
+                    "/api/v1/settings",
+                    headers=headers,
+                    json={"hardBlacklistEnabled": True},
+                )
+                assert upd2.json()["hardBlacklistEnforced"] is True
+    finally:
+        set_hard_blacklist_enabled(True)

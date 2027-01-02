@@ -506,4 +506,25 @@ class GatewayClient {
     );
     return WD14TagResultModel.fromJson(resp.data ?? {});
   }
+
+  Future<Map<String, String>> startPixivOAuth() async {
+    final resp = await _dio.post<Map<String, dynamic>>('/api/v1/auth/pixiv/start');
+    final data = resp.data ?? {};
+    return {
+      'stateId': (data['stateId'] ?? '').toString(),
+      'loginUrl': (data['loginUrl'] ?? '').toString(),
+    };
+  }
+
+  Future<String> exchangePixivOAuth({
+    required String stateId,
+    required String code,
+  }) async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/auth/pixiv/exchange',
+      data: {'stateId': stateId, 'code': code},
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
+    );
+    return (resp.data?['message'] ?? 'Pixiv 登录成功，refresh_token 已自动保存').toString();
+  }
 }

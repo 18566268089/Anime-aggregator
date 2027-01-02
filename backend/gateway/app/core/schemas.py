@@ -352,3 +352,23 @@ class WD14TagPostResponse(CamelModel):
     hard_blacklisted: bool = False
     phash: Optional[str] = None
     provider: str = "none"
+
+
+class PixivOAuthStartResponse(CamelModel):
+    state_id: str
+    login_url: str
+    callback_prefix: str = "pixiv://account/login"
+
+
+class PixivOAuthExchangeRequest(CamelModel):
+    state_id: str = Field(..., min_length=4, max_length=128)
+    code: str = Field(..., min_length=4, max_length=2048)
+
+
+class PixivOAuthExchangeResponse(CamelModel):
+    success: bool = True
+    user_id: str = ""
+    user_name: str = ""
+    account: str = ""
+    token_preview: str = ""
+    message: str = ""

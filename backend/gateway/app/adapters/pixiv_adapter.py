@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 
 import httpx
 
@@ -17,6 +19,8 @@ _PIXIV_CLIENT_ID = "MOBrBDS8blbauoSck0ZfDbtuzpyT"
 _PIXIV_CLIENT_SECRET = "lsACyCD94feDUtGTScpQ0v7uP5h2aW57"
 _PIXIV_HASH_SECRET = "28c1fdd170a5204386cb1313c7077b34f83e4aaf4aa829ce78c231e05b0bae2c"
 _PIXIV_OAUTH_URL = "https://oauth.secure.pixiv.net/auth/token"
+_PIXIV_LOGIN_URL = "https://app-api.pixiv.net/web/v1/login"
+_PIXIV_REDIRECT_URI = "https://app-api.pixiv.net/web/v1/callbacks/auth/pixiv"
 _PIXIV_API_BASE = "https://app-api.pixiv.net"
 _PIXIV_UA = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)"
 _PIXIV_WEB_HEADERS = {
@@ -208,6 +212,102 @@ class PixivAdapter:
         )
         # token cache keyed by refresh_token -> (access_token, expires_at)
         self._token_cache: Dict[str, Tuple[str, float]] = {}
+        # temporary PKCE login states: state_id -> (code_verifier, expires_at)
+        self._pkce_states: Dict[str, Tuple[str, float]] = {}
+
+    def start_pkce_login(self) -> Dict[str, str]:
+        """Generates a Pixiv OAuth 2.0 PKCE login URL and stores the verifier for 10 minutes."""
+        now = time.time()
+        # Evict expired states
+        expired = [k for k, (_, exp) in self._pkce_states.items() if exp < now]
+        for k in expired:
+            self._pkce_states.pop(k, None)
+
+        verifier = secrets.token_urlsafe(32)
+        digest = hashlib.sha256(verifier.encode("ascii")).digest()
+        challenge = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+        state_id = secrets.token_urlsafe(16)
+        self._pkce_states[state_id] = (verifier, now + 600.0)
+
+        qs = urlencode(
+            {
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "client": "pixiv-android",
+            }
+        )
+        return {
+            "stateId": state_id,
+            "loginUrl": f"{_PIXIV_LOGIN_URL}?{qs}",
+            "callbackPrefix": "pixiv://account/login",
+        }
+
+    @staticmethod
+    def extract_oauth_code(raw_input: str) -> str:
+        """Accepts either a raw authorization code or a full `pixiv://account/login?code=...` callback URL."""
+        text = raw_input.strip()
+        if "code=" in text:
+            parsed = urlparse(text)
+            qs = parse_qs(parsed.query)
+            if qs.get("code"):
+                return qs["code"][0].strip()
+            m = re.search(r"code=([^&\s]+)", text)
+            if m:
+                return m.group(1).strip()
+        return text
+
+    async def exchange_pkce_code(self, *, state_id: str, raw_code: str) -> Dict[str, Any]:
+        """Exchanges a captured Pixiv OAuth authorization code for a refresh_token."""
+        entry = self._pkce_states.get(state_id)
+        if not entry:
+            raise ValueError("登录会话已过期，请重新点击「登录 Pixiv」再试。")
+        verifier, expires_at = entry
+        if time.time() > expires_at:
+            self._pkce_states.pop(state_id, None)
+            raise ValueError("登录会话已超时，请重新发起登录。")
+
+        code = self.extract_oauth_code(raw_code)
+        if not code:
+            raise ValueError("未检测到有效的 Pixiv 授权 code。")
+
+        headers = _pixiv_auth_headers()
+        resp = await self._client.post(
+            _PIXIV_OAUTH_URL,
+            headers=headers,
+            data={
+                "client_id": _PIXIV_CLIENT_ID,
+                "client_secret": _PIXIV_CLIENT_SECRET,
+                "code": code,
+                "code_verifier": verifier,
+                "grant_type": "authorization_code",
+                "include_policy": "true",
+                "redirect_uri": _PIXIV_REDIRECT_URI,
+            },
+            timeout=15.0,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Pixiv 换取 Token 失败 (HTTP {resp.status_code}): {resp.text[:200]}"
+            )
+        data = resp.json()
+        refresh_token = str(data.get("refresh_token") or "").strip()
+        access_token = str(data.get("access_token") or "").strip()
+        if not refresh_token:
+            raise RuntimeError("Pixiv 响应中缺少 refresh_token。")
+
+        # Consume PKCE state & pre-warm access_token cache
+        self._pkce_states.pop(state_id, None)
+        if access_token:
+            expires_in = float(data.get("expires_in") or 3600)
+            self._token_cache[refresh_token] = (access_token, time.time() + expires_in)
+
+        user = data.get("user") or {}
+        return {
+            "refreshToken": refresh_token,
+            "userId": str(user.get("id") or ""),
+            "userName": str(user.get("name") or ""),
+            "account": str(user.get("account") or ""),
+        }
 
     async def close(self) -> None:
         await self._client.aclose()

@@ -474,3 +474,11 @@ async def test_phase3_artists_and_wd14_endpoints(tmp_path):
             unfollow = await client.delete(f"/api/v1/artists/{artist_id}", headers=headers)
             assert unfollow.status_code == 200
             assert unfollow.json()["deleted"] is True
+
+            # 5. Pixiv PKCE OAuth start & callback code extraction
+            pkce = await client.post("/api/v1/auth/pixiv/start", headers=headers)
+            assert pkce.status_code == 200
+            pkce_body = pkce.json()
+            assert pkce_body["stateId"]
+            assert "code_challenge=" in pkce_body["loginUrl"]
+            assert container.pixiv.extract_oauth_code("pixiv://account/login?code=abc_123&via=login") == "abc_123"

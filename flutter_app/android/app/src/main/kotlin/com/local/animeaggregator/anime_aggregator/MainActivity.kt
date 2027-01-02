@@ -20,6 +20,8 @@ import java.io.FileOutputStream
 
 class MainActivity : FlutterFragmentActivity() {
     private val channelName = "anime_aggregator/privacy"
+    private val reqPixivLogin = 9301
+    private var pendingPixivResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -147,9 +149,38 @@ class MainActivity : FlutterFragmentActivity() {
                             }
                         }
                     }
+                    "openPixivLogin" -> {
+                        val loginUrl = call.argument<String>("loginUrl")
+                        if (loginUrl.isNullOrBlank()) {
+                            result.error("INVALID_URL", "loginUrl is empty", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingPixivResult?.success(null)
+                        pendingPixivResult = result
+                        val intent = Intent(this, PixivLoginActivity::class.java).apply {
+                            putExtra(PixivLoginActivity.EXTRA_LOGIN_URL, loginUrl)
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, reqPixivLogin)
+                    }
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == reqPixivLogin) {
+            val cb = pendingPixivResult
+            pendingPixivResult = null
+            if (resultCode == RESULT_OK) {
+                val code = data?.getStringExtra(PixivLoginActivity.EXTRA_AUTH_CODE)
+                cb?.success(code)
+            } else {
+                cb?.success(null)
+            }
+        }
     }
 
     private fun saveImageToPictures(bytes: ByteArray, fileName: String, mimeType: String): String {

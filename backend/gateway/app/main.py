@@ -29,11 +29,15 @@ from app.core.schemas import (
     GalleryDetailResponse,
     GalleryPageImageResponse,
     GallerySearchResponse,
+    PixivOAuthExchangeRequest,
+    PixivOAuthExchangeResponse,
+    PixivOAuthStartResponse,
     SafetyMode,
     SearchRequest,
     SearchResponse,
     SettingsResponse,
     SettingsUpdateRequest,
+    SiteConfigUpdate,
     SiteDiagnosticItem,
     TagSuggestion,
     UpdateCheckResponse,
@@ -802,6 +806,60 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             hard_blacklisted=res.hard_blacklisted,
             phash=phash_val,
             provider=res.provider,
+        )
+
+    # ---- Phase 3.1: In-App Pixiv OAuth PKCE Login ----
+
+    @app.post("/api/v1/auth/pixiv/start", response_model=PixivOAuthStartResponse)
+    async def pixiv_oauth_start(
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> PixivOAuthStartResponse:
+        info = c.pixiv.start_pkce_login()
+        return PixivOAuthStartResponse(
+            state_id=info["stateId"],
+            login_url=info["loginUrl"],
+            callback_prefix=info["callbackPrefix"],
+        )
+
+    @app.post("/api/v1/auth/pixiv/exchange", response_model=PixivOAuthExchangeResponse)
+    async def pixiv_oauth_exchange(
+        req: PixivOAuthExchangeRequest,
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> PixivOAuthExchangeResponse:
+        try:
+            res = await c.pixiv.exchange_pkce_code(
+                state_id=req.state_id,
+                raw_code=req.code,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+        token_val = res["refreshToken"]
+        await c.db.update_site_configs(
+            [
+                SiteConfigUpdate(
+                    site_key="pixiv",
+                    enabled=True,
+                    credentials={"refresh_token": token_val},
+                )
+            ]
+        )
+        c.aggregator.invalidate_caches()
+        preview = (
+            f"{token_val[:6]}...{token_val[-4:]}" if len(token_val) > 12 else "***"
+        )
+        display_user = res["userName"] or res["account"] or res["userId"]
+        return PixivOAuthExchangeResponse(
+            success=True,
+            user_id=res["userId"],
+            user_name=res["userName"],
+            account=res["account"],
+            token_preview=preview,
+            message=f"Pixiv 账号「{display_user}」登录成功，refresh_token 已自动保存并生效！",
         )
 
     return app

@@ -139,6 +139,98 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
   }
 
+  bool _pixivLoggingIn = false;
+
+  Future<void> _startInAppPixivLogin() async {
+    if (_pixivLoggingIn) return;
+    setState(() => _pixivLoggingIn = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final client = ref.read(gatewayClientProvider);
+      final oauth = await client.startPixivOAuth();
+      final stateId = oauth['stateId'] ?? '';
+      final loginUrl = oauth['loginUrl'] ?? '';
+      if (stateId.isEmpty || loginUrl.isEmpty) {
+        throw Exception('未能生成 Pixiv 登录链接');
+      }
+
+      String? capturedCode;
+      final isAndroid = !kIsWeb && Platform.isAndroid;
+
+      if (isAndroid) {
+        capturedCode = await _nativeChannel.invokeMethod<String>(
+          'openPixivLogin',
+          {'loginUrl': loginUrl},
+        );
+      } else {
+        final uri = Uri.tryParse(loginUrl);
+        if (uri != null) {
+          await launchUrl(uri, mode: LaunchMode.externalApplication);
+        }
+        if (!mounted) return;
+        final codeCtrl = TextEditingController();
+        capturedCode = await showDialog<String>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            backgroundColor: AppColors.bgCard,
+            title: const Text('完成 Pixiv 浏览器登录'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  '已在浏览器打开 Pixiv 官方登录页。\n登录完成后按 F12 → 网络，复制跳转到 pixiv://account/login?code=... 的链接或 code 粘贴到下方：',
+                  style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: codeCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '回调链接或 code',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, codeCtrl.text.trim()),
+                child: const Text('换取并保存 Token'),
+              ),
+            ],
+          ),
+        );
+        codeCtrl.dispose();
+      }
+
+      if (capturedCode == null || capturedCode.trim().isEmpty) {
+        return;
+      }
+
+      final msg = await client.exchangePixivOAuth(
+        stateId: stateId,
+        code: capturedCode.trim(),
+      );
+      await ref.read(settingsProvider.notifier).load();
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Pixiv 登录失败: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pixivLoggingIn = false);
+    }
+  }
+
   Future<void> _editSiteCredentials(SiteConfigItem site) async {
     final ctrls = {
       for (final f in site.credentialFields) f: TextEditingController(),
@@ -150,21 +242,41 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         title: Text('${site.displayName} 凭据配置'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          children: site.credentialFields
-              .map(
-                (field) => Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: TextField(
-                    controller: ctrls[field],
-                    decoration: InputDecoration(
-                      labelText: field,
-                      hintText: '留空则保持不变',
-                      border: const OutlineInputBorder(),
-                    ),
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (site.siteKey == 'pixiv') ...[
+              FilledButton.icon(
+                onPressed: () {
+                  Navigator.pop(ctx, false);
+                  _startInAppPixivLogin();
+                },
+                icon: const Icon(Icons.login_rounded, size: 17),
+                label: const Text('弹窗登录 Pixiv（自动获取并回填）'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.violet,
+                ),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                '或手动粘贴已有 refresh_token：',
+                style: TextStyle(fontSize: 11.5, color: AppColors.textMuted),
+              ),
+              const SizedBox(height: 8),
+            ],
+            ...site.credentialFields.map(
+              (field) => Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: TextField(
+                  controller: ctrls[field],
+                  decoration: InputDecoration(
+                    labelText: field,
+                    hintText: '留空则保持不变',
+                    border: const OutlineInputBorder(),
                   ),
                 ),
-              )
-              .toList(),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
@@ -761,6 +873,28 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
+                          if (site.siteKey == 'pixiv')
+                            TextButton(
+                              onPressed:
+                                  _pixivLoggingIn ? null : _startInAppPixivLogin,
+                              style: TextButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                minimumSize: Size.zero,
+                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              ),
+                              child: Text(
+                                _pixivLoggingIn
+                                    ? '登录中...'
+                                    : (site.hasCredentials ? '重登' : '登录'),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
                           if (site.credentialFields.isNotEmpty)
                             IconButton(
                               tooltip: '配置 API Key',

@@ -379,3 +379,98 @@ def test_smart_query_cleaning_and_paren_stripping():
     assert filter_post(human_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.exclude) is True
     assert filter_post(ai_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.only) is True
     assert filter_post(human_post, safety_mode=SafetyMode.sfw, soft_blocked_tags=set(), ai_filter=AiFilterMode.only) is False
+
+
+def test_phash_visual_similarity_and_ehentai_hard_guard():
+    import io
+    from PIL import Image, ImageDraw
+    from app.adapters.ehentai_adapter import _is_gallery_hard_blocked
+    from app.services.dedup import hamming_distance_hex
+    from app.services.phash import compute_phash_hex
+
+    # Generate a structured image and a resized/recompressed copy -> small Hamming distance
+    img1 = Image.new("RGB", (256, 256), (20, 30, 60))
+    draw1 = ImageDraw.Draw(img1)
+    draw1.rectangle([20, 20, 120, 220], fill=(240, 180, 50))
+    draw1.ellipse([130, 60, 240, 200], fill=(70, 200, 240))
+    buf1 = io.BytesIO()
+    img1.save(buf1, format="PNG")
+
+    img2 = img1.resize((128, 128), Image.Resampling.BILINEAR)
+    buf2 = io.BytesIO()
+    img2.save(buf2, format="JPEG", quality=75)
+
+    # Distinct image -> large Hamming distance
+    img3 = Image.new("RGB", (256, 256), (240, 240, 240))
+    draw3 = ImageDraw.Draw(img3)
+    draw3.polygon([(128, 10), (10, 240), (245, 240)], fill=(15, 15, 15))
+    buf3 = io.BytesIO()
+    img3.save(buf3, format="PNG")
+
+    h1 = compute_phash_hex(buf1.getvalue())
+    h2 = compute_phash_hex(buf2.getvalue())
+    h3 = compute_phash_hex(buf3.getvalue())
+    assert h1 and h2 and h3
+    dist_same = hamming_distance_hex(h1, h2)
+    dist_diff = hamming_distance_hex(h1, h3)
+    assert dist_same is not None and dist_same <= 4
+    assert dist_diff is not None and dist_diff > 10
+
+    # E-Hentai hard blacklist guard
+    assert _is_gallery_hard_blocked("Normal Artbook", ["female:long hair", "misc:artbook"]) is False
+    assert _is_gallery_hard_blocked("Blocked Gallery", ["female:loli", "misc:cg"]) is True
+    assert _is_gallery_hard_blocked("Extreme Guro Test", ["misc:artbook"]) is True
+
+
+@pytest.mark.asyncio
+async def test_phase3_artists_and_wd14_endpoints(tmp_path):
+    from httpx import ASGITransport, AsyncClient
+
+    settings = Settings(
+        api_token="p3-secret",
+        sqlite_db_path=str(tmp_path / "p3.db"),
+        image_cache_dir=str(tmp_path / "cache"),
+        wd14_model_dir=str(tmp_path / "models_onnx"),
+    )
+    app = create_app(settings)
+    headers = {"X-API-Token": "p3-secret"}
+
+    async with app.router.lifespan_context(app):
+        container = app.state.container
+
+        async def fake_booru_search(**kwargs):
+            return [
+                _make_post(uid="yandere:501", source="yandere", rating=ContentRating.general, tags=["1girl", "wlop"]),
+                _make_post(uid="yandere:502", source="yandere", rating=ContentRating.explicit, tags=["1girl", "guro"]),
+            ], None
+
+        container.booru_client.search_site = fake_booru_search
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 1. WD14 status endpoint returns cleanly even before model download
+            st = await client.get("/api/v1/ai/wd14/status", headers=headers)
+            assert st.status_code == 200
+            assert st.json()["modelPresent"] is False
+
+            # 2. Follow artist -> immediate sync stores clean post and drops hard-blacklisted post
+            follow = await client.post(
+                "/api/v1/artists",
+                headers=headers,
+                json={"source": "yandere", "artistHandle": "wlop", "displayName": "WLOP"},
+            )
+            assert follow.status_code == 201
+            artist_id = follow.json()["id"]
+            assert follow.json()["postCount"] == 1
+
+            # 3. Artist feed returns proxied items respecting safety mode
+            feed = await client.get(f"/api/v1/artists/feed?artistId={artist_id}&safetyMode=sfw", headers=headers)
+            assert feed.status_code == 200
+            assert len(feed.json()["items"]) == 1
+            assert feed.json()["items"][0]["uid"] == "yandere:501"
+            assert "/api/v1/proxy/image?" in feed.json()["items"][0]["thumbUrl"]
+
+            # 4. Unfollow deletes artist & links cleanly
+            unfollow = await client.delete(f"/api/v1/artists/{artist_id}", headers=headers)
+            assert unfollow.status_code == 200
+            assert unfollow.json()["deleted"] is True

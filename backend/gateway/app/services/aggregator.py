@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 import httpx
 
 from app.adapters.booru_client import BooruBridgeClient
+from app.adapters.pixiv_adapter import PixivAdapter
 from app.adapters.wallhaven_adapter import WallhavenAdapter
 from app.core.config import Settings
 from app.core.schemas import (
@@ -160,12 +161,14 @@ class AggregatorService:
         booru_client: BooruBridgeClient,
         wallhaven: WallhavenAdapter,
         image_proxy: Optional[ImageProxyService] = None,
+        pixiv: Optional[PixivAdapter] = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.booru_client = booru_client
         self.wallhaven = wallhaven
         self.image_proxy = image_proxy
+        self.pixiv = pixiv
 
         # Short circuit breaker: skip sites that recently returned 401/403 so they don't stall every search
         self._cooldown_until: Dict[str, Tuple[float, str]] = {}
@@ -354,6 +357,23 @@ class AggregatorService:
                 )
                 return site_key, posts, next_cursor, None
 
+            if site_key == "pixiv":
+                if self.pixiv is None:
+                    return site_key, [], None, None
+                posts, next_cursor = await asyncio.wait_for(
+                    self.pixiv.search(
+                        include_tags=include_tags,
+                        exclude_tags=exclude_tags,
+                        page=page,
+                        safety_mode=safety_mode,
+                        credentials=creds,
+                        timeout_seconds=max(timeout, 4.5),
+                        ai_filter=ai_filter,
+                    ),
+                    timeout=max(timeout, 4.5) + 0.8,
+                )
+                return site_key, posts, next_cursor, None
+
             rating_tag = _upstream_rating_tag(site_key, safety_mode, requested_ratings)
             extra_required_includes: List[str] = []
             fetch_limit = per_source_limit
@@ -521,8 +541,13 @@ class AggregatorService:
 
         active_sources: List[str] = []
         for sk in requested_sources:
+            # Dedicated adapters: `x` feeds Artists Tab, `ehentai` feeds Galleries Tab
+            if sk in ("x", "ehentai"):
+                continue
             cfg = site_map.get(sk)
             if not cfg:
+                continue
+            if sk == "pixiv" and not (cfg["credentials"].get("refresh_token") or self.settings.pixiv_refresh_token):
                 continue
             meta = cfg["meta"]
             if safety_mode == SafetyMode.sfw and meta.nsfw_only:
@@ -647,6 +672,14 @@ class AggregatorService:
                 auto_note = f"精确词无结果，已自动模糊匹配：{fallback_tags[0]}"
 
         warnings.extend(run_warns)
+
+        # Attach cached visual pHashes so Tier-2 perceptual deduplication catches cross-site duplicates
+        if self.image_proxy is not None:
+            for p in filtered_posts:
+                if not p.phash:
+                    cached_phash = self.image_proxy.get_cached_phash(p.thumb_url)
+                    if cached_phash:
+                        p.phash = cached_phash
 
         total_before_dedup = len(filtered_posts)
         deduped_posts, deduped_count = deduplicate_posts(filtered_posts)

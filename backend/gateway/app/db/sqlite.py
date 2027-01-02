@@ -44,6 +44,9 @@ SITE_CATALOG: Tuple[SiteMeta, ...] = (
     SiteMeta("e621", "e621 / e926", "e621", False, True, False, True, 1000, ("username", "api_key")),
     SiteMeta("xbooru", "Xbooru", "gelbooru", True, True, True, False, 350, ()),
     SiteMeta("wallhaven", "Wallhaven", "wallhaven", True, True, False, True, 350, ("api_key",)),
+    SiteMeta("pixiv", "Pixiv", "pixiv", False, True, False, True, 600, ("refresh_token",)),
+    SiteMeta("x", "X / Twitter (追更)", "x", False, True, False, True, 1200, ("auth_token", "ct0")),
+    SiteMeta("ehentai", "E-Hentai / ExHentai (图集)", "ehentai", True, True, False, True, 800, ("ipb_member_id", "ipb_pass_hash", "igneous")),
 )
 
 SITE_CATALOG_MAP: Dict[str, SiteMeta] = {m.site_key: m for m in SITE_CATALOG}
@@ -124,6 +127,13 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value TEXT NOT NULL,
     updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
+
+CREATE TABLE IF NOT EXISTS artist_posts (
+    artist_id INTEGER NOT NULL,
+    uid TEXT NOT NULL,
+    synced_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (artist_id, uid)
+);
 """
 
 
@@ -177,6 +187,21 @@ class Database:
         elif site_key == "wallhaven":
             if self.settings.wallhaven_api_key:
                 creds["api_key"] = self.settings.wallhaven_api_key
+        elif site_key == "pixiv":
+            if self.settings.pixiv_refresh_token:
+                creds["refresh_token"] = self.settings.pixiv_refresh_token
+        elif site_key == "x":
+            if self.settings.x_auth_token:
+                creds["auth_token"] = self.settings.x_auth_token
+            if self.settings.x_ct0:
+                creds["ct0"] = self.settings.x_ct0
+        elif site_key == "ehentai":
+            if self.settings.eh_ipb_member_id:
+                creds["ipb_member_id"] = self.settings.eh_ipb_member_id
+            if self.settings.eh_ipb_pass_hash:
+                creds["ipb_pass_hash"] = self.settings.eh_ipb_pass_hash
+            if self.settings.eh_igneous:
+                creds["igneous"] = self.settings.eh_igneous
         return creds
 
     async def _seed_defaults(self) -> None:
@@ -587,5 +612,195 @@ class Database:
         await self.conn.execute(
             "INSERT OR IGNORE INTO tag_aliases(alias_text, booru_tag, pixiv_keyword) VALUES (?, ?, ?)",
             (clean_alias, clean_tag, alias_text.strip()),
+        )
+        await self.conn.commit()
+
+    # ---- Phase 3: Followed Artists & Synced Feed ----
+
+    async def list_followed_artists(self) -> List[Dict[str, Any]]:
+        cursor = await self.conn.execute(
+            """
+            SELECT a.id, a.source, a.artist_handle, a.display_name, a.last_synced_at,
+                   COUNT(ap.uid) AS post_count
+            FROM followed_artists a
+            LEFT JOIN artist_posts ap ON ap.artist_id = a.id
+            GROUP BY a.id
+            ORDER BY a.id DESC
+            """
+        )
+        rows = await cursor.fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "source": str(r["source"]),
+                "artist_handle": str(r["artist_handle"]),
+                "display_name": str(r["display_name"] or r["artist_handle"]),
+                "post_count": int(r["post_count"] or 0),
+                "last_synced_at": str(r["last_synced_at"]) if r["last_synced_at"] else None,
+            }
+            for r in rows
+        ]
+
+    async def follow_artist(
+        self,
+        *,
+        source: str,
+        artist_handle: str,
+        display_name: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        src = source.strip().lower()
+        handle = artist_handle.strip()
+        if src == "x":
+            handle = handle.lstrip("@")
+        name = (display_name or handle).strip()
+        await self.conn.execute(
+            """
+            INSERT INTO followed_artists(source, artist_handle, display_name)
+            VALUES (?, ?, ?)
+            ON CONFLICT(source, artist_handle) DO UPDATE SET
+                display_name = COALESCE(excluded.display_name, followed_artists.display_name)
+            """,
+            (src, handle, name),
+        )
+        await self.conn.commit()
+        cursor = await self.conn.execute(
+            """
+            SELECT a.id, a.source, a.artist_handle, a.display_name, a.last_synced_at,
+                   COUNT(ap.uid) AS post_count
+            FROM followed_artists a
+            LEFT JOIN artist_posts ap ON ap.artist_id = a.id
+            WHERE a.source = ? AND a.artist_handle = ?
+            GROUP BY a.id
+            """,
+            (src, handle),
+        )
+        r = await cursor.fetchone()
+        return {
+            "id": int(r["id"]),
+            "source": str(r["source"]),
+            "artist_handle": str(r["artist_handle"]),
+            "display_name": str(r["display_name"] or r["artist_handle"]),
+            "post_count": int(r["post_count"] or 0),
+            "last_synced_at": str(r["last_synced_at"]) if r["last_synced_at"] else None,
+        }
+
+    async def unfollow_artist(self, artist_id: int) -> bool:
+        await self.conn.execute("DELETE FROM artist_posts WHERE artist_id = ?", (artist_id,))
+        cur = await self.conn.execute("DELETE FROM followed_artists WHERE id = ?", (artist_id,))
+        await self.conn.commit()
+        return cur.rowcount > 0
+
+    async def update_artist_sync_meta(
+        self,
+        *,
+        artist_id: int,
+        display_name: Optional[str],
+        last_synced_at: str,
+    ) -> None:
+        await self.conn.execute(
+            """
+            UPDATE followed_artists
+            SET display_name = COALESCE(?, display_name),
+                last_synced_at = ?
+            WHERE id = ?
+            """,
+            (display_name, last_synced_at, artist_id),
+        )
+        await self.conn.commit()
+
+    async def save_artist_post(
+        self,
+        *,
+        artist_id: int,
+        post: UnifiedPost,
+        ai_tagged: bool = False,
+    ) -> None:
+        tags_text = " ".join(post.tags + post.artists)
+        post_json = post.model_dump_json(by_alias=True)
+        await self.conn.execute(
+            """
+            INSERT INTO posts_store(uid, source, rating, post_json, tags_text, phash, ai_tagged, is_favorite)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+            ON CONFLICT(uid) DO UPDATE SET
+                post_json = excluded.post_json,
+                tags_text = excluded.tags_text,
+                rating = excluded.rating,
+                phash = COALESCE(excluded.phash, posts_store.phash),
+                ai_tagged = MAX(posts_store.ai_tagged, excluded.ai_tagged)
+            """,
+            (
+                post.uid,
+                post.source,
+                post.rating.value,
+                post_json,
+                tags_text,
+                post.phash,
+                1 if ai_tagged else 0,
+            ),
+        )
+        await self.conn.execute(
+            "INSERT OR IGNORE INTO artist_posts(artist_id, uid) VALUES (?, ?)",
+            (artist_id, post.uid),
+        )
+        await self.conn.commit()
+
+    async def list_artist_feed_posts(
+        self,
+        *,
+        artist_id: Optional[int] = None,
+        limit: int = 40,
+        offset: int = 0,
+    ) -> List[UnifiedPost]:
+        if artist_id is not None:
+            cur = await self.conn.execute(
+                """
+                SELECT p.post_json
+                FROM artist_posts ap
+                JOIN posts_store p ON p.uid = ap.uid
+                WHERE ap.artist_id = ?
+                ORDER BY ap.synced_at DESC, p.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (artist_id, limit, offset),
+            )
+        else:
+            cur = await self.conn.execute(
+                """
+                SELECT DISTINCT p.post_json, ap.synced_at
+                FROM artist_posts ap
+                JOIN posts_store p ON p.uid = ap.uid
+                ORDER BY ap.synced_at DESC, p.created_at DESC
+                LIMIT ? OFFSET ?
+                """,
+                (limit, offset),
+            )
+        items: List[UnifiedPost] = []
+        for row in await cur.fetchall():
+            try:
+                items.append(UnifiedPost.model_validate_json(row["post_json"]))
+            except Exception:
+                continue
+        return items
+
+    async def update_post_ai_tags(
+        self,
+        *,
+        post: UnifiedPost,
+        phash: Optional[str] = None,
+    ) -> None:
+        tags_text = " ".join(post.tags + post.artists)
+        post_json = post.model_dump_json(by_alias=True)
+        await self.conn.execute(
+            """
+            INSERT INTO posts_store(uid, source, rating, post_json, tags_text, phash, ai_tagged, is_favorite)
+            VALUES (?, ?, ?, ?, ?, ?, 1, 0)
+            ON CONFLICT(uid) DO UPDATE SET
+                post_json = excluded.post_json,
+                tags_text = excluded.tags_text,
+                rating = excluded.rating,
+                phash = COALESCE(excluded.phash, posts_store.phash),
+                ai_tagged = 1
+            """,
+            (post.uid, post.source, post.rating.value, post_json, tags_text, phash or post.phash),
         )
         await self.conn.commit()

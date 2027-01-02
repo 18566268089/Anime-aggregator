@@ -8,14 +8,17 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.WindowManager
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
     private val channelName = "anime_aggregator/privacy"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -91,6 +94,57 @@ class MainActivity : FlutterActivity() {
                             result.success(savedPath)
                         } catch (e: Exception) {
                             result.error("SAVE_FAILED", e.message, null)
+                        }
+                    }
+                    "canAuthenticateBiometric" -> {
+                        val bm = BiometricManager.from(this)
+                        val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                        val can = bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+                        result.success(can)
+                    }
+                    "authenticateBiometric" -> {
+                        val title = call.argument<String>("title") ?: "身份验证"
+                        val subtitle = call.argument<String>("subtitle") ?: "请验证指纹或设备锁以继续"
+                        runOnUiThread {
+                            try {
+                                val executor = ContextCompat.getMainExecutor(this)
+                                val prompt = BiometricPrompt(
+                                    this,
+                                    executor,
+                                    object : BiometricPrompt.AuthenticationCallback() {
+                                        override fun onAuthenticationSucceeded(
+                                            authResult: BiometricPrompt.AuthenticationResult
+                                        ) {
+                                            result.success(true)
+                                        }
+
+                                        override fun onAuthenticationError(
+                                            errorCode: Int,
+                                            errString: CharSequence
+                                        ) {
+                                            result.success(false)
+                                        }
+
+                                        override fun onAuthenticationFailed() {
+                                            // System prompt lets user retry
+                                        }
+                                    }
+                                )
+                                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                                    .setTitle(title)
+                                    .setSubtitle(subtitle)
+                                    .setAllowedAuthenticators(
+                                        BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                                            BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                                            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                                    )
+                                    .build()
+                                prompt.authenticate(promptInfo)
+                            } catch (e: Exception) {
+                                result.error("BIO_ERROR", e.message, null)
+                            }
                         }
                     }
                     else -> result.notImplemented()

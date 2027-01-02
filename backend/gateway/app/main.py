@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Dict, List, Optional
@@ -9,13 +10,25 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from app.adapters.booru_client import BooruBridgeClient
+from app.adapters.ehentai_adapter import EHentaiAdapter
+from app.adapters.pixiv_adapter import PixivAdapter
 from app.adapters.wallhaven_adapter import WallhavenAdapter
+from app.adapters.x_adapter import XAdapter
 from app.core.config import Settings, get_settings
 from app.core.schemas import (
+    AiFilterMode,
+    ArtistFeedResponse,
+    ArtistSyncResponse,
+    ArtistSyncResultItem,
     DiagnosticsResponse,
     FavoriteCreateRequest,
     FavoriteItem,
     FavoritesResponse,
+    FollowedArtistCreateRequest,
+    FollowedArtistItem,
+    GalleryDetailResponse,
+    GalleryPageImageResponse,
+    GallerySearchResponse,
     SafetyMode,
     SearchRequest,
     SearchResponse,
@@ -25,6 +38,9 @@ from app.core.schemas import (
     TagSuggestion,
     UpdateCheckResponse,
     UpdatePullResponse,
+    WD14StatusResponse,
+    WD14TagPostRequest,
+    WD14TagPostResponse,
 )
 from app.core.security import verify_api_token, verify_proxy_access
 from app.db.sqlite import Database
@@ -35,7 +51,10 @@ from app.services.content_filter import (
     is_hard_blacklisted_tag,
 )
 from app.services.image_proxy import ImageProxyService
+from app.services.phash import compute_phash_hex
 from app.services.updater import UpdaterService
+from app.services.wd14_tagger import WD14TaggerService
+from app.workers.artist_sync import ArtistSyncWorker
 
 
 class AppContainer:
@@ -44,7 +63,11 @@ class AppContainer:
         self.db = Database(settings.resolved_db_path, settings)
         self.booru_client = BooruBridgeClient(settings)
         self.wallhaven = WallhavenAdapter(settings)
+        self.pixiv = PixivAdapter(settings)
+        self.x_adapter = XAdapter(settings)
+        self.ehentai = EHentaiAdapter(settings)
         self.image_proxy = ImageProxyService(settings)
+        self.wd14 = WD14TaggerService(settings)
         self.updater = UpdaterService(settings)
         self.aggregator = AggregatorService(
             settings=settings,
@@ -52,6 +75,17 @@ class AppContainer:
             booru_client=self.booru_client,
             wallhaven=self.wallhaven,
             image_proxy=self.image_proxy,
+            pixiv=self.pixiv,
+        )
+        self.artist_sync = ArtistSyncWorker(
+            settings=settings,
+            db=self.db,
+            booru_client=self.booru_client,
+            wallhaven=self.wallhaven,
+            pixiv=self.pixiv,
+            x_adapter=self.x_adapter,
+            image_proxy=self.image_proxy,
+            wd14=self.wd14,
         )
         self.started_at = time.time()
 
@@ -63,19 +97,24 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         await container.db.connect()
+        container.artist_sync.start_background_loop()
         app.state.container = container
         try:
             yield
         finally:
+            await container.artist_sync.stop()
             await container.booru_client.close()
             await container.wallhaven.close()
+            await container.pixiv.close()
+            await container.x_adapter.close()
+            await container.ehentai.close()
             await container.image_proxy.close()
             await container.updater.close()
             await container.db.close()
 
     app = FastAPI(
         title="Anime Aggregator Gateway",
-        version="0.1.0",
+        version=settings.app_version,
         lifespan=lifespan,
     )
 
@@ -115,10 +154,11 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         return {
             "status": "ok",
             "service": "anime-aggregator-gateway",
-            "version": "0.1.0",
+            "version": settings.app_version,
             "uptimeSeconds": round(time.time() - c.started_at, 1),
             "booruBridgeOk": bridge_ok,
             "hardBlacklistCount": len(HARD_BLACKLIST),
+            "wd14Ready": c.wd14.is_ready,
         }
 
     @app.get("/api/v1/diagnostics", response_model=DiagnosticsResponse)
@@ -166,6 +206,54 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
                     ),
                     None,
                 )
+            if sk == "x":
+                has_creds = bool(cfg["credentials"].get("auth_token") and cfg["credentials"].get("ct0"))
+                return (
+                    SiteDiagnosticItem(
+                        site_key=sk,
+                        display_name=meta.display_name,
+                        enabled=True,
+                        ok=has_creds,
+                        status_note="已配置 Cookie（画师追更可用）" if has_creds else "需配置 auth_token / ct0",
+                    ),
+                    None,
+                )
+            if sk == "ehentai":
+                t0 = time.perf_counter()
+                try:
+                    g_items, _ = await c.ehentai.search_galleries(
+                        query="",
+                        page=1,
+                        safety_mode=SafetyMode.sfw,
+                        credentials=cfg["credentials"],
+                        soft_blocked_tags=[],
+                    )
+                    ms = int((time.perf_counter() - t0) * 1000)
+                    return (
+                        SiteDiagnosticItem(
+                            site_key=sk,
+                            display_name=meta.display_name,
+                            enabled=True,
+                            ok=len(g_items) > 0,
+                            latency_ms=ms,
+                            item_count=len(g_items),
+                            status_note="图集通道正常" if g_items else "返回空图集列表",
+                        ),
+                        None,
+                    )
+                except Exception as exc:
+                    ms = int((time.perf_counter() - t0) * 1000)
+                    return (
+                        SiteDiagnosticItem(
+                            site_key=sk,
+                            display_name=meta.display_name,
+                            enabled=True,
+                            ok=False,
+                            latency_ms=ms,
+                            status_note=str(exc)[:120],
+                        ),
+                        None,
+                    )
             t0 = time.perf_counter()
             _, posts, _, warn = await c.aggregator._query_single_source(
                 site_key=sk,
@@ -174,6 +262,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
                 exclude_tags=[],
                 safety_mode=SafetyMode.sfw if not meta.nsfw_only else SafetyMode.nsfw,
                 requested_ratings=[],
+                ai_filter=AiFilterMode.all,
                 page=1,
                 per_source_limit=3,
             )
@@ -437,6 +526,283 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
                 status_code=status.HTTP_502_BAD_GATEWAY,
                 detail=f"Failed to relay GitHub release asset: {exc}",
             ) from exc
+
+    # ---- Phase 3: Followed Artists & Sync Feed ----
+
+    @app.get("/api/v1/artists", response_model=List[FollowedArtistItem])
+    async def list_artists(
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> List[FollowedArtistItem]:
+        rows = await c.db.list_followed_artists()
+        return [FollowedArtistItem(**r) for r in rows]
+
+    @app.post("/api/v1/artists", response_model=FollowedArtistItem, status_code=status.HTTP_201_CREATED)
+    async def follow_artist(
+        req: FollowedArtistCreateRequest,
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> FollowedArtistItem:
+        if is_hard_blacklisted_tag(req.artist_handle):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Prohibited artist identifier rejected by safety policy.",
+            )
+        row = await c.db.follow_artist(
+            source=req.source,
+            artist_handle=req.artist_handle,
+            display_name=req.display_name,
+        )
+        # Trigger an immediate non-blocking sync for this newly followed artist
+        try:
+            await c.artist_sync.sync_artist(row)
+            rows = await c.db.list_followed_artists()
+            for r in rows:
+                if r["id"] == row["id"]:
+                    row = r
+                    break
+        except Exception:
+            pass
+        return FollowedArtistItem(**row)
+
+    @app.delete("/api/v1/artists/{artist_id}")
+    async def unfollow_artist(
+        artist_id: int,
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> Dict[str, Any]:
+        deleted = await c.db.unfollow_artist(artist_id)
+        if not deleted:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Artist not found")
+        return {"deleted": True, "artistId": artist_id}
+
+    @app.post("/api/v1/artists/sync", response_model=ArtistSyncResponse)
+    async def sync_followed_artists(
+        artist_id: Optional[int] = Query(default=None, alias="artistId"),
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> ArtistSyncResponse:
+        raw_results = await c.artist_sync.sync_all(artist_id=artist_id)
+        items = [
+            ArtistSyncResultItem(
+                artist_id=r["artistId"],
+                source=r["source"],
+                artist_handle=r["artistHandle"],
+                synced_count=r["syncedCount"],
+                ai_tagged_count=r["aiTaggedCount"],
+                error=r["error"],
+            )
+            for r in raw_results
+        ]
+        return ArtistSyncResponse(
+            results=items,
+            total_synced=sum(i.synced_count for i in items),
+        )
+
+    @app.get("/api/v1/artists/feed", response_model=ArtistFeedResponse)
+    async def get_artist_feed(
+        artist_id: Optional[int] = Query(default=None, alias="artistId"),
+        safety_mode: Optional[SafetyMode] = Query(default=None, alias="safetyMode"),
+        limit: int = Query(default=40, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> ArtistFeedResponse:
+        effective_mode = safety_mode or await c.db.get_safety_mode()
+        posts = await c.artist_sync.get_feed(
+            safety_mode=effective_mode,
+            artist_id=artist_id,
+            limit=limit,
+            offset=offset,
+        )
+        proxied = [c.aggregator._rewrite_post_urls(p) for p in posts]
+        artists = [FollowedArtistItem(**r) for r in await c.db.list_followed_artists()]
+        return ArtistFeedResponse(
+            items=proxied,
+            artists=artists,
+            applied_safety_mode=effective_mode,
+        )
+
+    # ---- Phase 3: E-Hentai / ExHentai Galleries & Manga Reader ----
+
+    @app.get("/api/v1/galleries/search", response_model=GallerySearchResponse)
+    async def search_galleries(
+        q: str = Query(default=""),
+        page: int = Query(default=1, ge=1, le=200),
+        safety_mode: Optional[SafetyMode] = Query(default=None, alias="safetyMode"),
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> GallerySearchResponse:
+        effective_mode = safety_mode or await c.db.get_safety_mode()
+        site_map = await c.db.get_site_runtime_map()
+        eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
+        using_ex = bool(
+            eh_creds.get("ipb_member_id")
+            and eh_creds.get("ipb_pass_hash")
+            and eh_creds.get("igneous")
+        )
+        soft_blocked = await c.db.get_soft_blocked_tags()
+
+        # Translate non-ASCII Chinese query for E-Hentai search as well
+        search_q = q.strip()
+        if search_q and not search_q.isascii():
+            mapped = await c.db.resolve_alias(search_q)
+            if mapped:
+                search_q = mapped.replace("_", " ")
+
+        try:
+            items, next_cursor = await c.ehentai.search_galleries(
+                query=search_q,
+                page=page,
+                safety_mode=effective_mode,
+                credentials=eh_creds,
+                soft_blocked_tags=soft_blocked,
+            )
+            # Rewrite cover thumbnails through signed local WebP proxy
+            for g in items:
+                if g.thumb_url:
+                    g.thumb_url = c.aggregator._make_proxy_url(g.thumb_url, "ehentai", "thumb")
+            return GallerySearchResponse(
+                items=items,
+                next_cursor=next_cursor,
+                applied_safety_mode=effective_mode,
+                using_exhentai=using_ex,
+            )
+        except Exception as exc:
+            return GallerySearchResponse(
+                items=[],
+                next_cursor=None,
+                applied_safety_mode=effective_mode,
+                using_exhentai=using_ex,
+                warning=f"图集拉取失败: {exc}",
+            )
+
+    @app.get("/api/v1/galleries/{gid}/{token}", response_model=GalleryDetailResponse)
+    async def get_gallery_detail(
+        gid: int,
+        token: str,
+        page: int = Query(default=1, ge=1, le=200),
+        safety_mode: Optional[SafetyMode] = Query(default=None, alias="safetyMode"),
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> GalleryDetailResponse:
+        effective_mode = safety_mode or await c.db.get_safety_mode()
+        site_map = await c.db.get_site_runtime_map()
+        eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
+        try:
+            detail = await c.ehentai.get_gallery_detail(
+                gid=gid,
+                token=token,
+                page=page,
+                safety_mode=effective_mode,
+                credentials=eh_creds,
+            )
+            if detail.gallery.thumb_url:
+                detail.gallery.thumb_url = c.aggregator._make_proxy_url(
+                    detail.gallery.thumb_url, "ehentai", "thumb"
+                )
+            return detail
+        except PermissionError as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    @app.get("/api/v1/galleries/{gid}/{page_token}/page/{page_num}", response_model=GalleryPageImageResponse)
+    async def get_gallery_page_image(
+        gid: int,
+        page_token: str,
+        page_num: int,
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> GalleryPageImageResponse:
+        site_map = await c.db.get_site_runtime_map()
+        eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
+        try:
+            raw_img_url = await c.ehentai.resolve_page_image_url(
+                gid=gid,
+                page_token=page_token,
+                page_num=page_num,
+                credentials=eh_creds,
+            )
+            proxied_url = c.aggregator._make_proxy_url(raw_img_url, "ehentai", "sample")
+            return GalleryPageImageResponse(
+                gid=gid,
+                page_num=page_num,
+                image_url=proxied_url,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    # ---- Phase 3: Local WD14 / WD v3 ONNX Auto-Tagger ----
+
+    @app.get("/api/v1/ai/wd14/status", response_model=WD14StatusResponse)
+    async def wd14_status(
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> WD14StatusResponse:
+        return WD14StatusResponse(**c.wd14.status_dict())
+
+    @app.post("/api/v1/ai/wd14/download", response_model=WD14StatusResponse)
+    async def wd14_download_model(
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> WD14StatusResponse:
+        return WD14StatusResponse(**c.wd14.start_download_background())
+
+    @app.post("/api/v1/ai/wd14/tag", response_model=WD14TagPostResponse)
+    async def wd14_tag_post(
+        req: WD14TagPostRequest,
+        _token: str = Depends(require_token),
+        c: AppContainer = Depends(get_container),
+    ) -> WD14TagPostResponse:
+        if not c.wd14.is_ready:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WD14 模型尚未就绪，请先在「设置 → 本地 AI 打标引擎」中点击一键下载模型。",
+            )
+        # Extract raw upstream URL if client passed a proxied /api/v1/proxy/image?url=... URL
+        from urllib.parse import parse_qs, urlparse
+
+        target_url = req.post.sample_url or req.post.thumb_url or req.post.original_url
+        if "/api/v1/proxy/image" in target_url:
+            qs = parse_qs(urlparse(target_url).query)
+            if qs.get("url"):
+                target_url = qs["url"][0]
+
+        try:
+            img_bytes = await c.image_proxy.fetch_image_bytes(target_url, req.post.source)
+            phash_val = await asyncio.to_thread(compute_phash_hex, img_bytes)
+            res = await c.wd14.tag_image(
+                img_bytes,
+                general_threshold=req.general_threshold,
+                character_threshold=req.character_threshold,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"WD14 推理失败: {exc}") from exc
+
+        existing = set(req.post.tags)
+        added = [t for t in res.tags if t not in existing]
+        merged = list(req.post.tags) + added
+
+        updated_post = req.post.model_copy(deep=True)
+        updated_post.tags = merged
+        updated_post.phash = phash_val or updated_post.phash
+        if not res.hard_blacklisted:
+            await c.db.update_post_ai_tags(post=updated_post, phash=phash_val)
+
+        return WD14TagPostResponse(
+            uid=req.post.uid,
+            added_tags=added,
+            all_tags=merged,
+            characters=res.characters,
+            inferred_rating=res.rating,
+            rating_scores=res.rating_scores,
+            hard_blacklisted=res.hard_blacklisted,
+            phash=phash_val,
+            provider=res.provider,
+        )
 
     return app
 

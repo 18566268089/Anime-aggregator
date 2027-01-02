@@ -15,6 +15,7 @@ import httpx
 from PIL import Image
 
 from app.core.config import Settings
+from app.services.phash import compute_phash_hex
 
 try:
     from curl_cffi.requests import AsyncSession as CurlAsyncSession
@@ -46,6 +47,10 @@ ALLOWED_IMAGE_HOST_SUFFIXES: Tuple[str, ...] = (
     "zerochan.net",
     "sankakucomplex.com",
     "sankakuatic.com",
+    "ehgt.org",
+    "e-hentai.org",
+    "exhentai.org",
+    "hath.network",
 )
 
 SOURCE_REFERERS: Dict[str, str] = {
@@ -59,6 +64,8 @@ SOURCE_REFERERS: Dict[str, str] = {
     "e621": "https://e621.net/",
     "wallhaven": "https://wallhaven.cc/",
     "pixiv": "https://www.pixiv.net/",
+    "x": "https://x.com/",
+    "ehentai": "https://e-hentai.org/",
 }
 
 BROWSER_UA = (
@@ -135,6 +142,9 @@ class ImageProxyService:
         # Hot in-memory LRU thumbnail cache (avoids even disk reads for active scroll session)
         self._mem_cache: OrderedDict[str, Tuple[bytes, str]] = OrderedDict()
         self._mem_cache_max = 300
+        # Visual pHash cache (url -> 64-bit hex pHash) for cross-site perceptual deduplication
+        self._phash_cache: OrderedDict[str, str] = OrderedDict()
+        self._phash_cache_max = 2000
 
         # In-flight request deduplication (prevents duplicate upstream fetches when pre-warming + client collide)
         self._inflight: Dict[str, asyncio.Future[Tuple[bytes, str]]] = {}
@@ -188,6 +198,25 @@ class ImageProxyService:
         self._mem_cache.move_to_end(url)
         while len(self._mem_cache) > self._mem_cache_max:
             self._mem_cache.popitem(last=False)
+
+    def _put_phash(self, url: str, phash: Optional[str]) -> None:
+        if not phash:
+            return
+        self._phash_cache[url] = phash
+        self._phash_cache.move_to_end(url)
+        while len(self._phash_cache) > self._phash_cache_max:
+            self._phash_cache.popitem(last=False)
+
+    def get_cached_phash(self, url: str) -> Optional[str]:
+        val = self._phash_cache.get(url)
+        if val is not None:
+            self._phash_cache.move_to_end(url)
+        return val
+
+    async def fetch_image_bytes(self, url: str, source: str) -> bytes:
+        """Fetches image bytes (preferring RAM/disk cache) for local AI tagging / pHash."""
+        data, _, _ = await self.get_thumbnail_webp(url, source)
+        return data
 
     def get_cache_stats(self) -> Dict[str, float | int]:
         total_bytes = 0
@@ -321,6 +350,8 @@ class ImageProxyService:
 
             try:
                 webp_bytes = await asyncio.to_thread(convert_to_webp_thumbnail, raw)
+                phash_val = await asyncio.to_thread(compute_phash_hex, webp_bytes)
+                self._put_phash(url, phash_val)
                 tmp_path = cache_path.with_suffix(".tmp")
                 await asyncio.to_thread(tmp_path.write_bytes, webp_bytes)
                 await asyncio.to_thread(tmp_path.replace, cache_path)

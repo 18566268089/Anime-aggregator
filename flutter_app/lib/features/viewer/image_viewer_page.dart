@@ -38,6 +38,8 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
   bool _showInspector = false;
   bool _forceBlurMask = false;
   bool _saving = false;
+  bool _aiTagging = false;
+  final Map<String, List<String>> _aiAddedTags = {};
 
   @override
   void initState() {
@@ -114,6 +116,37 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
     final uri = Uri.tryParse(_currentPost.postUrl);
     if (uri != null) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  Future<void> _runWd14AutoTag() async {
+    if (_aiTagging) return;
+    setState(() => _aiTagging = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await ref
+          .read(gatewayClientProvider)
+          .tagPostWithWd14(_currentPost);
+      if (!mounted) return;
+      setState(() {
+        _aiAddedTags[_currentPost.uid] = res.addedTags;
+        _showInspector = true;
+      });
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'WD14 补标完成（${res.provider}）：新增 ${res.addedTags.length} 个标签 · 分级 ${res.inferredRating.labelZh}',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('AI 补标未就绪或失败: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _aiTagging = false);
     }
   }
 
@@ -305,6 +338,14 @@ class _ImageViewerPageState extends ConsumerState<ImageViewerPage> {
                               onTap: () => setState(
                                 () => _forceBlurMask = !_forceBlurMask,
                               ),
+                            ),
+                            _ActionPillItem(
+                              icon: Icons.auto_awesome_rounded,
+                              label: _aiTagging ? '打标中' : 'AI补标',
+                              color: _aiAddedTags.containsKey(post.uid)
+                                  ? AppColors.emerald
+                                  : Colors.white,
+                              onTap: _runWd14AutoTag,
                             ),
                             _ActionPillItem(
                               icon: Icons.tag_rounded,

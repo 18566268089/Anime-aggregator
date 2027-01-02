@@ -56,12 +56,17 @@ class Settings(BaseSettings):
     # GitHub self-update hosting
     github_repo: str = "18566268089/Anime-aggregator"
     github_branch: str = "main"
-    app_version: str = "2.0.3"
+    app_version: str = "3.0.0"
 
-    # Phase 3 reserved
+    # Phase 3: WD14 ONNX Tagger + Pixiv + X + ExHentai
     wd14_model_dir: str = str(GATEWAY_DIR / "models_onnx")
     wd14_use_gpu: bool = True
     pixiv_refresh_token: Optional[str] = None
+    x_auth_token: Optional[str] = None
+    x_ct0: Optional[str] = None
+    eh_ipb_member_id: Optional[str] = None
+    eh_ipb_pass_hash: Optional[str] = None
+    eh_igneous: Optional[str] = None
 
     @property
     def resolved_db_path(self) -> Path:

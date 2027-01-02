@@ -728,3 +728,290 @@ class UpdatePullModel {
         depsChanged: json['depsChanged'] == true,
       );
 }
+
+// ---- Phase 3 Models: Artists, Galleries, WD14 ----
+
+class FollowedArtistItem {
+  final int id;
+  final String source;
+  final String artistHandle;
+  final String displayName;
+  final int postCount;
+  final String? lastSyncedAt;
+
+  const FollowedArtistItem({
+    required this.id,
+    required this.source,
+    required this.artistHandle,
+    required this.displayName,
+    required this.postCount,
+    this.lastSyncedAt,
+  });
+
+  factory FollowedArtistItem.fromJson(Map<String, dynamic> json) =>
+      FollowedArtistItem(
+        id: (json['id'] as num?)?.toInt() ?? 0,
+        source: (json['source'] ?? '').toString(),
+        artistHandle: (json['artistHandle'] ?? '').toString(),
+        displayName: (json['displayName'] ?? '').toString(),
+        postCount: (json['postCount'] as num?)?.toInt() ?? 0,
+        lastSyncedAt: json['lastSyncedAt']?.toString(),
+      );
+}
+
+class ArtistFeedResponseModel {
+  final List<UnifiedPost> items;
+  final List<FollowedArtistItem> artists;
+  final SafetyMode appliedSafetyMode;
+
+  const ArtistFeedResponseModel({
+    required this.items,
+    required this.artists,
+    required this.appliedSafetyMode,
+  });
+
+  factory ArtistFeedResponseModel.fromJson(Map<String, dynamic> json) =>
+      ArtistFeedResponseModel(
+        items: (json['items'] as List<dynamic>? ?? [])
+            .map((e) => UnifiedPost.fromJson(Map<String, dynamic>.from(e as Map)))
+            .toList(),
+        artists: (json['artists'] as List<dynamic>? ?? [])
+            .map(
+              (e) => FollowedArtistItem.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
+            .toList(),
+        appliedSafetyMode:
+            SafetyMode.fromString(json['appliedSafetyMode']?.toString()),
+      );
+}
+
+class GalleryItemModel {
+  final int gid;
+  final String token;
+  final String title;
+  final String titleJpn;
+  final String category;
+  final String thumbUrl;
+  final int pageCount;
+  final double ratingScore;
+  final ContentRating contentRating;
+  final List<String> tags;
+  final String uploader;
+  final String galleryUrl;
+  final bool blurred;
+
+  const GalleryItemModel({
+    required this.gid,
+    required this.token,
+    required this.title,
+    required this.titleJpn,
+    required this.category,
+    required this.thumbUrl,
+    required this.pageCount,
+    required this.ratingScore,
+    required this.contentRating,
+    required this.tags,
+    required this.uploader,
+    required this.galleryUrl,
+    required this.blurred,
+  });
+
+  String resolveThumb(String baseUrl) {
+    if (thumbUrl.startsWith('http://') || thumbUrl.startsWith('https://')) {
+      return thumbUrl;
+    }
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    return '$cleanBase$thumbUrl';
+  }
+
+  factory GalleryItemModel.fromJson(Map<String, dynamic> json) =>
+      GalleryItemModel(
+        gid: (json['gid'] as num?)?.toInt() ?? 0,
+        token: (json['token'] ?? '').toString(),
+        title: (json['title'] ?? '').toString(),
+        titleJpn: (json['titleJpn'] ?? '').toString(),
+        category: (json['category'] ?? 'Misc').toString(),
+        thumbUrl: (json['thumbUrl'] ?? '').toString(),
+        pageCount: (json['pageCount'] as num?)?.toInt() ?? 0,
+        ratingScore: (json['ratingScore'] as num?)?.toDouble() ?? 0.0,
+        contentRating:
+            ContentRating.fromString(json['contentRating']?.toString()),
+        tags: (json['tags'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        uploader: (json['uploader'] ?? '').toString(),
+        galleryUrl: (json['galleryUrl'] ?? '').toString(),
+        blurred: json['blurred'] == true,
+      );
+}
+
+class GallerySearchResponseModel {
+  final List<GalleryItemModel> items;
+  final String? nextCursor;
+  final SafetyMode appliedSafetyMode;
+  final bool usingExhentai;
+  final String? warning;
+
+  const GallerySearchResponseModel({
+    required this.items,
+    this.nextCursor,
+    required this.appliedSafetyMode,
+    required this.usingExhentai,
+    this.warning,
+  });
+
+  factory GallerySearchResponseModel.fromJson(Map<String, dynamic> json) =>
+      GallerySearchResponseModel(
+        items: (json['items'] as List<dynamic>? ?? [])
+            .map(
+              (e) =>
+                  GalleryItemModel.fromJson(Map<String, dynamic>.from(e as Map)),
+            )
+            .toList(),
+        nextCursor: json['nextCursor']?.toString(),
+        appliedSafetyMode:
+            SafetyMode.fromString(json['appliedSafetyMode']?.toString()),
+        usingExhentai: json['usingExhentai'] == true,
+        warning: json['warning']?.toString(),
+      );
+}
+
+class GalleryPageInfoModel {
+  final int pageNum;
+  final String pageToken;
+  final String pageUrl;
+
+  const GalleryPageInfoModel({
+    required this.pageNum,
+    required this.pageToken,
+    required this.pageUrl,
+  });
+
+  factory GalleryPageInfoModel.fromJson(Map<String, dynamic> json) =>
+      GalleryPageInfoModel(
+        pageNum: (json['pageNum'] as num?)?.toInt() ?? 1,
+        pageToken: (json['pageToken'] ?? '').toString(),
+        pageUrl: (json['pageUrl'] ?? '').toString(),
+      );
+}
+
+class GalleryDetailModel {
+  final GalleryItemModel gallery;
+  final List<GalleryPageInfoModel> pages;
+  final int currentListPage;
+  final bool hasMorePages;
+
+  const GalleryDetailModel({
+    required this.gallery,
+    required this.pages,
+    required this.currentListPage,
+    required this.hasMorePages,
+  });
+
+  factory GalleryDetailModel.fromJson(Map<String, dynamic> json) =>
+      GalleryDetailModel(
+        gallery: GalleryItemModel.fromJson(
+          Map<String, dynamic>.from(json['gallery'] as Map),
+        ),
+        pages: (json['pages'] as List<dynamic>? ?? [])
+            .map(
+              (e) => GalleryPageInfoModel.fromJson(
+                Map<String, dynamic>.from(e as Map),
+              ),
+            )
+            .toList(),
+        currentListPage: (json['currentListPage'] as num?)?.toInt() ?? 1,
+        hasMorePages: json['hasMorePages'] == true,
+      );
+}
+
+class WD14StatusModel {
+  final bool runtimeAvailable;
+  final bool modelPresent;
+  final bool ready;
+  final String modelRepo;
+  final String modelDir;
+  final double modelSizeMb;
+  final String activeProvider;
+  final List<String> availableProviders;
+  final String downloadState;
+  final double downloadProgress;
+  final String downloadMessage;
+
+  const WD14StatusModel({
+    required this.runtimeAvailable,
+    required this.modelPresent,
+    required this.ready,
+    required this.modelRepo,
+    required this.modelDir,
+    required this.modelSizeMb,
+    required this.activeProvider,
+    required this.availableProviders,
+    required this.downloadState,
+    required this.downloadProgress,
+    required this.downloadMessage,
+  });
+
+  factory WD14StatusModel.fromJson(Map<String, dynamic> json) =>
+      WD14StatusModel(
+        runtimeAvailable: json['runtimeAvailable'] == true,
+        modelPresent: json['modelPresent'] == true,
+        ready: json['ready'] == true,
+        modelRepo: (json['modelRepo'] ?? '').toString(),
+        modelDir: (json['modelDir'] ?? '').toString(),
+        modelSizeMb: (json['modelSizeMb'] as num?)?.toDouble() ?? 0.0,
+        activeProvider: (json['activeProvider'] ?? 'none').toString(),
+        availableProviders: (json['availableProviders'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        downloadState: (json['downloadState'] ?? 'idle').toString(),
+        downloadProgress:
+            (json['downloadProgress'] as num?)?.toDouble() ?? 0.0,
+        downloadMessage: (json['downloadMessage'] ?? '').toString(),
+      );
+}
+
+class WD14TagResultModel {
+  final String uid;
+  final List<String> addedTags;
+  final List<String> allTags;
+  final List<String> characters;
+  final ContentRating inferredRating;
+  final bool hardBlacklisted;
+  final String? phash;
+  final String provider;
+
+  const WD14TagResultModel({
+    required this.uid,
+    required this.addedTags,
+    required this.allTags,
+    required this.characters,
+    required this.inferredRating,
+    required this.hardBlacklisted,
+    this.phash,
+    required this.provider,
+  });
+
+  factory WD14TagResultModel.fromJson(Map<String, dynamic> json) =>
+      WD14TagResultModel(
+        uid: (json['uid'] ?? '').toString(),
+        addedTags: (json['addedTags'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        allTags: (json['allTags'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        characters: (json['characters'] as List<dynamic>? ?? [])
+            .map((e) => e.toString())
+            .toList(),
+        inferredRating:
+            ContentRating.fromString(json['inferredRating']?.toString()),
+        hardBlacklisted: json['hardBlacklisted'] == true,
+        phash: json['phash']?.toString(),
+        provider: (json['provider'] ?? 'none').toString(),
+      );
+}

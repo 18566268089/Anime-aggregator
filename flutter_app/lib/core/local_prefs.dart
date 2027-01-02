@@ -5,7 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const String kAppVersion = String.fromEnvironment(
   'APP_VERSION',
-  defaultValue: '2.0.3',
+  defaultValue: '3.0.0',
 );
 const String kGithubRepo = String.fromEnvironment(
   'GITHUB_REPO',
@@ -30,6 +30,8 @@ class ClientConfig {
   final String windowsSaveDir;
   final String windowsSaveTemplate;
   final bool androidFlagSecure;
+  final bool androidBiometricLock;
+  final bool androidBiometricForPrivacy;
   final int desktopColumns;
   final int mobileColumns;
 
@@ -39,6 +41,8 @@ class ClientConfig {
     required this.windowsSaveDir,
     required this.windowsSaveTemplate,
     required this.androidFlagSecure,
+    this.androidBiometricLock = false,
+    this.androidBiometricForPrivacy = false,
     required this.desktopColumns,
     required this.mobileColumns,
   });
@@ -62,6 +66,8 @@ class ClientConfig {
         windowsSaveDir: r'D:\AnimeGallery',
         windowsSaveTemplate: '{rating}/{artist}/{source}_{id}.{ext}',
         androidFlagSecure: false,
+        androidBiometricLock: false,
+        androidBiometricForPrivacy: false,
         desktopColumns: 5,
         mobileColumns: 2,
       );
@@ -72,6 +78,8 @@ class ClientConfig {
     String? windowsSaveDir,
     String? windowsSaveTemplate,
     bool? androidFlagSecure,
+    bool? androidBiometricLock,
+    bool? androidBiometricForPrivacy,
     int? desktopColumns,
     int? mobileColumns,
   }) {
@@ -81,6 +89,10 @@ class ClientConfig {
       windowsSaveDir: windowsSaveDir ?? this.windowsSaveDir,
       windowsSaveTemplate: windowsSaveTemplate ?? this.windowsSaveTemplate,
       androidFlagSecure: androidFlagSecure ?? this.androidFlagSecure,
+      androidBiometricLock:
+          androidBiometricLock ?? this.androidBiometricLock,
+      androidBiometricForPrivacy:
+          androidBiometricForPrivacy ?? this.androidBiometricForPrivacy,
       desktopColumns: desktopColumns ?? this.desktopColumns,
       mobileColumns: mobileColumns ?? this.mobileColumns,
     );
@@ -93,6 +105,8 @@ class LocalPrefsStore {
   static const _kWinSaveDir = 'ag_win_save_dir';
   static const _kWinSaveTpl = 'ag_win_save_tpl';
   static const _kFlagSecure = 'ag_android_flag_secure';
+  static const _kBioLock = 'ag_android_bio_lock';
+  static const _kBioPrivacy = 'ag_android_bio_privacy';
   static const _kDesktopCols = 'ag_desktop_cols';
   static const _kMobileCols = 'ag_mobile_cols';
 
@@ -110,6 +124,10 @@ class LocalPrefsStore {
           prefs.getString(_kWinSaveTpl) ?? def.windowsSaveTemplate,
       androidFlagSecure:
           prefs.getBool(_kFlagSecure) ?? def.androidFlagSecure,
+      androidBiometricLock:
+          prefs.getBool(_kBioLock) ?? def.androidBiometricLock,
+      androidBiometricForPrivacy:
+          prefs.getBool(_kBioPrivacy) ?? def.androidBiometricForPrivacy,
       desktopColumns: prefs.getInt(_kDesktopCols) ?? def.desktopColumns,
       mobileColumns: prefs.getInt(_kMobileCols) ?? def.mobileColumns,
     );
@@ -122,6 +140,8 @@ class LocalPrefsStore {
     await prefs.setString(_kWinSaveDir, cfg.windowsSaveDir);
     await prefs.setString(_kWinSaveTpl, cfg.windowsSaveTemplate);
     await prefs.setBool(_kFlagSecure, cfg.androidFlagSecure);
+    await prefs.setBool(_kBioLock, cfg.androidBiometricLock);
+    await prefs.setBool(_kBioPrivacy, cfg.androidBiometricForPrivacy);
     await prefs.setInt(_kDesktopCols, cfg.desktopColumns);
     await prefs.setInt(_kMobileCols, cfg.mobileColumns);
   }

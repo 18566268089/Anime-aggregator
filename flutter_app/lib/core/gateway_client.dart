@@ -389,4 +389,121 @@ class GatewayClient {
       ),
     );
   }
+
+  // ---- Phase 3 APIs: Artists, Galleries, WD14 ----
+
+  Future<ArtistFeedResponseModel> getArtistFeed({
+    int? artistId,
+    SafetyMode? safetyMode,
+    int limit = 40,
+  }) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/artists/feed',
+      queryParameters: {
+        'artistId': ?artistId,
+        if (safetyMode != null) 'safetyMode': safetyMode.name,
+        'limit': limit,
+      },
+    );
+    return ArtistFeedResponseModel.fromJson(resp.data ?? {});
+  }
+
+  Future<FollowedArtistItem> followArtist({
+    required String source,
+    required String artistHandle,
+    String? displayName,
+  }) async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/artists',
+      data: {
+        'source': source,
+        'artistHandle': artistHandle,
+        'displayName': ?displayName,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
+    );
+    return FollowedArtistItem.fromJson(resp.data ?? {});
+  }
+
+  Future<void> unfollowArtist(int artistId) async {
+    await _dio.delete('/api/v1/artists/$artistId');
+  }
+
+  Future<int> syncArtists({int? artistId}) async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/artists/sync',
+      queryParameters: {'artistId': ?artistId},
+      options: Options(receiveTimeout: const Duration(seconds: 45)),
+    );
+    return (resp.data?['totalSynced'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<GallerySearchResponseModel> searchGalleries({
+    String query = '',
+    int page = 1,
+    SafetyMode? safetyMode,
+  }) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/galleries/search',
+      queryParameters: {
+        'q': query,
+        'page': page,
+        if (safetyMode != null) 'safetyMode': safetyMode.name,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 20)),
+    );
+    return GallerySearchResponseModel.fromJson(resp.data ?? {});
+  }
+
+  Future<GalleryDetailModel> getGalleryDetail({
+    required int gid,
+    required String token,
+    int page = 1,
+    SafetyMode? safetyMode,
+  }) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/galleries/$gid/$token',
+      queryParameters: {
+        'page': page,
+        if (safetyMode != null) 'safetyMode': safetyMode.name,
+      },
+      options: Options(receiveTimeout: const Duration(seconds: 20)),
+    );
+    return GalleryDetailModel.fromJson(resp.data ?? {});
+  }
+
+  Future<String> resolveGalleryPageImage({
+    required int gid,
+    required String pageToken,
+    required int pageNum,
+  }) async {
+    final resp = await _dio.get<Map<String, dynamic>>(
+      '/api/v1/galleries/$gid/$pageToken/page/$pageNum',
+      options: Options(receiveTimeout: const Duration(seconds: 20)),
+    );
+    final rel = (resp.data?['imageUrl'] ?? '').toString();
+    if (rel.startsWith('http://') || rel.startsWith('https://')) {
+      return rel;
+    }
+    return '${_normalizeBase(baseUrl)}$rel';
+  }
+
+  Future<WD14StatusModel> getWd14Status() async {
+    final resp = await _dio.get<Map<String, dynamic>>('/api/v1/ai/wd14/status');
+    return WD14StatusModel.fromJson(resp.data ?? {});
+  }
+
+  Future<WD14StatusModel> startWd14Download() async {
+    final resp = await _dio.post<Map<String, dynamic>>('/api/v1/ai/wd14/download');
+    return WD14StatusModel.fromJson(resp.data ?? {});
+  }
+
+  Future<WD14TagResultModel> tagPostWithWd14(UnifiedPost post) async {
+    final resp = await _dio.post<Map<String, dynamic>>(
+      '/api/v1/ai/wd14/tag',
+      data: {'post': post.toJson()},
+      options: Options(receiveTimeout: const Duration(seconds: 45)),
+    );
+    return WD14TagResultModel.fromJson(resp.data ?? {});
+  }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -41,9 +42,62 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   CancelToken? _downloadCancelToken;
   UpdateCheckModel? _updateInfo;
   UpdatePullModel? _pullResult;
+  WD14StatusModel? _wd14Status;
+  bool _loadingWd14 = false;
+  Timer? _wd14PollTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadWd14Status());
+  }
+
+  Future<void> _loadWd14Status() async {
+    if (ref.read(connectionProvider).probe?.reachable != true) return;
+    if (_loadingWd14) return;
+    setState(() => _loadingWd14 = true);
+    try {
+      final st = await ref.read(gatewayClientProvider).getWd14Status();
+      if (!mounted) return;
+      setState(() {
+        _wd14Status = st;
+        _loadingWd14 = false;
+      });
+      if (st.downloadState == 'downloading') {
+        _wd14PollTimer ??= Timer.periodic(
+          const Duration(seconds: 2),
+          (_) => _loadWd14Status(),
+        );
+      } else {
+        _wd14PollTimer?.cancel();
+        _wd14PollTimer = null;
+      }
+    } catch (_) {
+      if (mounted) setState(() => _loadingWd14 = false);
+    }
+  }
+
+  Future<void> _startWd14Download() async {
+    try {
+      final st = await ref.read(gatewayClientProvider).startWd14Download();
+      if (!mounted) return;
+      setState(() => _wd14Status = st);
+      _wd14PollTimer ??= Timer.periodic(
+        const Duration(seconds: 2),
+        (_) => _loadWd14Status(),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('触发模型下载失败: $e')),
+        );
+      }
+    }
+  }
 
   @override
   void dispose() {
+    _wd14PollTimer?.cancel();
     _downloadCancelToken?.cancel();
     _endpointsCtrl.dispose();
     _tokenCtrl.dispose();
@@ -554,7 +608,122 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                             reprobe: false,
                           ),
                     ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text(
+                        '启动应用生物识别锁（指纹 / 面容 / 设备锁）',
+                        style: TextStyle(fontSize: 13),
+                      ),
+                      subtitle: const Text(
+                        '开启后每次启动 App 需通过系统指纹或设备密码解锁',
+                        style: TextStyle(fontSize: 11, color: AppColors.textMuted),
+                      ),
+                      value: conn.config.androidBiometricLock,
+                      onChanged: (val) async {
+                        if (val) {
+                          final ok = await _nativeChannel.invokeMethod<bool>(
+                            'authenticateBiometric',
+                            {
+                              'title': '启用生物识别应用锁',
+                              'subtitle': '请先验证一次指纹或设备锁以确认开启',
+                            },
+                          );
+                          if (ok != true) return;
+                        }
+                        await ref
+                            .read(connectionProvider.notifier)
+                            .updateConfig(
+                              conn.config.copyWith(androidBiometricLock: val),
+                              reprobe: false,
+                            );
+                      },
+                    ),
                   ],
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 12),
+
+            // 3b. Local WD14 ONNX Auto-Tagger Engine
+            _SettingsGroupCard(
+              icon: Icons.auto_awesome_rounded,
+              title: '本地 WD14 / WD v3 AI 打标引擎 (ONNX)',
+              badge: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: ((_wd14Status?.ready == true)
+                          ? AppColors.emerald
+                          : AppColors.amber)
+                      .withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  _wd14Status == null
+                      ? '未检测'
+                      : _wd14Status!.ready
+                          ? '已就绪'
+                          : _wd14Status!.downloadState == 'downloading'
+                              ? '下载中 ${(_wd14Status!.downloadProgress * 100).round()}%'
+                              : '待下载模型',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: (_wd14Status?.ready == true)
+                        ? AppColors.emerald
+                        : AppColors.amber,
+                  ),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '模型：${_wd14Status?.modelRepo ?? 'SmilingWolf/wd-vit-tagger-v3'}\n'
+                    '推理运行时：${_wd14Status?.runtimeAvailable == true ? 'onnxruntime 已安装' : '未安装'} · '
+                    '加速后端：${_wd14Status?.availableProviders.join(', ') ?? '-'}',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.textSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                  if (_wd14Status?.downloadState == 'downloading') ...[
+                    const SizedBox(height: 8),
+                    LinearProgressIndicator(
+                      value: _wd14Status!.downloadProgress.clamp(0.0, 1.0),
+                      color: AppColors.violet,
+                      backgroundColor: AppColors.bgElevated,
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _wd14Status!.downloadMessage,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: AppColors.textMuted,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (_wd14Status?.modelPresent != true)
+                        FilledButton.icon(
+                          onPressed: _wd14Status?.downloadState == 'downloading'
+                              ? null
+                              : _startWd14Download,
+                          icon: const Icon(Icons.cloud_download_rounded, size: 16),
+                          label: const Text('一键下载模型 (~350MB)'),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: _loadingWd14 ? null : _loadWd14Status,
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('刷新状态'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

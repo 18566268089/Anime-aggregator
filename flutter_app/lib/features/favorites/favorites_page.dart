@@ -23,6 +23,49 @@ class FavoritesPage extends ConsumerStatefulWidget {
 
 class _FavoritesPageState extends ConsumerState<FavoritesPage> {
   final TextEditingController _searchCtrl = TextEditingController();
+  bool _archiving = false;
+  String _archiveStatus = '';
+
+  Future<void> _batchArchiveCurrent(
+    List<FavoriteItem> items,
+    String folderName,
+  ) async {
+    if (_archiving || items.isEmpty) return;
+    setState(() {
+      _archiving = true;
+      _archiveStatus = '0 / ${items.length}';
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await batchArchivePosts(
+        client: ref.read(gatewayClientProvider),
+        config: ref.read(connectionProvider).config,
+        posts: items.map((e) => e.post).toList(),
+        folderName: folderName == 'all' ? 'all_favorites' : folderName,
+        onProgress: (done, total) {
+          if (mounted) {
+            setState(() => _archiveStatus = '$done / $total');
+          }
+        },
+      );
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              '批量归档完成：成功 ${res.succeeded} 张，失败 ${res.failed} 张\n目录: ${res.targetSummary}',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _archiving = false;
+          _archiveStatus = '';
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -87,6 +130,30 @@ class _FavoritesPageState extends ConsumerState<FavoritesPage> {
                         ],
                       ),
                     ),
+                    if (favs.items.isNotEmpty)
+                      TextButton.icon(
+                        onPressed: _archiving
+                            ? null
+                            : () => _batchArchiveCurrent(
+                                  favs.items,
+                                  favs.selectedCollection,
+                                ),
+                        icon: _archiving
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.violet,
+                                ),
+                              )
+                            : const Icon(Icons.drive_folder_upload_rounded,
+                                size: 17),
+                        label: Text(
+                          _archiving ? _archiveStatus : '批量归档',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
                     IconButton(
                       tooltip: '刷新收藏',
                       icon: const Icon(Icons.refresh_rounded),

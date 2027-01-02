@@ -18,6 +18,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('探索'), findsOneWidget);
+    expect(find.text('追更'), findsOneWidget);
+    expect(find.text('图集'), findsOneWidget);
     expect(find.text('收藏'), findsOneWidget);
     expect(find.text('设置'), findsOneWidget);
   });

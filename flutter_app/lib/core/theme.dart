@@ -4,6 +4,7 @@ class AppColors {
   static const bgObsidian = Color(0xFF0D0F14);
   static const bgSurface = Color(0xFF12151E);
   static const bgCard = Color(0xFF161922);
+  static const bgElevated = Color(0xFF1D2130);
   static const bgInput = Color(0xFF171A24);
   static const borderSubtle = Color(0x18FFFFFF);
   static const textPrimary = Color(0xFFF4F4F5);
@@ -11,6 +12,7 @@ class AppColors {
   static const textMuted = Color(0xFF71717A);
 
   static const violet = Color(0xFF8B7CFF);
+  static const violetLight = Color(0xFFA599FF);
   static const violetSoft = Color(0x288B7CFF);
   static const emerald = Color(0xFF34D399);
   static const amber = Color(0xFFFBBF24);

@@ -240,3 +240,115 @@ class DiagnosticsResponse(CamelModel):
     safety_mode: SafetyMode
     sample_thumb_url: Optional[str] = None
     sites: List[SiteDiagnosticItem] = Field(default_factory=list)
+
+
+# ---- Phase 3: Artists Follow, Galleries (E-Hentai), WD14 ONNX Tagger ----
+
+class FollowedArtistItem(CamelModel):
+    id: int
+    source: str
+    artist_handle: str
+    display_name: str
+    post_count: int = 0
+    last_synced_at: Optional[str] = None
+
+
+class FollowedArtistCreateRequest(CamelModel):
+    source: str = Field(..., min_length=1, max_length=32)
+    artist_handle: str = Field(..., min_length=1, max_length=128)
+    display_name: Optional[str] = Field(default=None, max_length=128)
+
+
+class ArtistSyncResultItem(CamelModel):
+    artist_id: int
+    source: str
+    artist_handle: str
+    synced_count: int = 0
+    ai_tagged_count: int = 0
+    error: Optional[str] = None
+
+
+class ArtistSyncResponse(CamelModel):
+    results: List[ArtistSyncResultItem] = Field(default_factory=list)
+    total_synced: int = 0
+
+
+class ArtistFeedResponse(CamelModel):
+    items: List[UnifiedPost] = Field(default_factory=list)
+    artists: List[FollowedArtistItem] = Field(default_factory=list)
+    applied_safety_mode: SafetyMode
+
+
+class GalleryItem(CamelModel):
+    gid: int
+    token: str
+    title: str
+    title_jpn: str = ""
+    category: str = "Misc"
+    thumb_url: str
+    page_count: int = 0
+    rating_score: float = 0.0
+    content_rating: ContentRating = ContentRating.explicit
+    tags: List[str] = Field(default_factory=list)
+    uploader: str = ""
+    gallery_url: str = ""
+    blurred: bool = False
+
+
+class GallerySearchResponse(CamelModel):
+    items: List[GalleryItem] = Field(default_factory=list)
+    next_cursor: Optional[str] = None
+    applied_safety_mode: SafetyMode
+    using_exhentai: bool = False
+    warning: Optional[str] = None
+
+
+class GalleryPageInfo(CamelModel):
+    page_num: int
+    page_token: str
+    page_url: str
+
+
+class GalleryDetailResponse(CamelModel):
+    gallery: GalleryItem
+    pages: List[GalleryPageInfo] = Field(default_factory=list)
+    current_list_page: int = 1
+    has_more_pages: bool = False
+
+
+class GalleryPageImageResponse(CamelModel):
+    gid: int
+    page_num: int
+    image_url: str
+
+
+class WD14StatusResponse(CamelModel):
+    runtime_available: bool = False
+    model_present: bool = False
+    ready: bool = False
+    model_repo: str = ""
+    model_dir: str = ""
+    model_size_mb: float = 0.0
+    active_provider: str = "none"
+    available_providers: List[str] = Field(default_factory=list)
+    download_state: str = "idle"
+    download_progress: float = 0.0
+    download_message: str = ""
+
+
+class WD14TagPostRequest(CamelModel):
+    post: UnifiedPost
+    general_threshold: float = Field(default=0.35, ge=0.1, le=0.95)
+    character_threshold: float = Field(default=0.85, ge=0.3, le=0.99)
+
+
+class WD14TagPostResponse(CamelModel):
+    uid: str
+    added_tags: List[str] = Field(default_factory=list)
+    all_tags: List[str] = Field(default_factory=list)
+    characters: List[str] = Field(default_factory=list)
+    inferred_rating: ContentRating
+    rating_scores: Dict[str, float] = Field(default_factory=dict)
+    hard_blacklisted: bool = False
+    phash: Optional[str] = None
+    provider: str = "none"

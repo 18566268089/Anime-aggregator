@@ -77,3 +77,58 @@ Future<String> saveOriginalPost({
 
   throw UnsupportedError('当前平台暂不支持保存');
 }
+
+class BatchArchiveResult {
+  final int succeeded;
+  final int failed;
+  final String targetSummary;
+
+  const BatchArchiveResult({
+    required this.succeeded,
+    required this.failed,
+    required this.targetSummary,
+  });
+}
+
+/// Batch downloads posts into organized folders (Windows: `{windowsSaveDir}/{folderName}/...`,
+/// Android: Pictures/AnimeAggregator).
+Future<BatchArchiveResult> batchArchivePosts({
+  required GatewayClient client,
+  required ClientConfig config,
+  required List<UnifiedPost> posts,
+  required String folderName,
+  void Function(int done, int total)? onProgress,
+}) async {
+  int ok = 0;
+  int fail = 0;
+  final safeFolder = _sanitizeSegment(folderName, fallback: 'archive');
+  final isWin = !kIsWeb && Platform.isWindows;
+  final archiveDir = isWin ? p.join(config.windowsSaveDir, safeFolder) : '';
+
+  for (int i = 0; i < posts.length; i++) {
+    final post = posts[i];
+    try {
+      if (isWin) {
+        final bytes = await client.downloadProxyBytes(post.originalUrl);
+        if (bytes.isEmpty) throw Exception('empty');
+        final fileName =
+            '${_sanitizeSegment(post.rating.name)}_${_sanitizeSegment(post.source)}_${_sanitizeSegment(post.nativeId)}.${_sanitizeSegment(post.fileExt, fallback: 'jpg')}';
+        final outFile = File(p.join(archiveDir, fileName));
+        await outFile.parent.create(recursive: true);
+        await outFile.writeAsBytes(bytes, flush: true);
+      } else {
+        await saveOriginalPost(client: client, config: config, post: post);
+      }
+      ok++;
+    } catch (_) {
+      fail++;
+    }
+    onProgress?.call(i + 1, posts.length);
+  }
+
+  return BatchArchiveResult(
+    succeeded: ok,
+    failed: fail,
+    targetSummary: isWin ? archiveDir : '系统相册/AnimeAggregator',
+  );
+}

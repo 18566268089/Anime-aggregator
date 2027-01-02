@@ -56,7 +56,7 @@ class Settings(BaseSettings):
     # GitHub self-update hosting
     github_repo: str = "18566268089/Anime-aggregator"
     github_branch: str = "main"
-    app_version: str = "3.0.1"
+    app_version: str = "3.0.2"
 
     # Phase 3: WD14 ONNX Tagger + Pixiv + X + ExHentai
     wd14_model_dir: str = str(GATEWAY_DIR / "models_onnx")

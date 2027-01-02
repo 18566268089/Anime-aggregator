@@ -280,6 +280,7 @@ class ArtistFeedResponse(CamelModel):
 
 
 class GalleryItem(CamelModel):
+    source: str = "ehentai"
     gid: int
     token: str
     title: str
@@ -296,6 +297,7 @@ class GalleryItem(CamelModel):
 
 
 class GallerySearchResponse(CamelModel):
+    source: str = "ehentai"
     items: List[GalleryItem] = Field(default_factory=list)
     next_cursor: Optional[str] = None
     applied_safety_mode: SafetyMode
@@ -307,6 +309,7 @@ class GalleryPageInfo(CamelModel):
     page_num: int
     page_token: str
     page_url: str
+    image_url: Optional[str] = None
 
 
 class GalleryDetailResponse(CamelModel):

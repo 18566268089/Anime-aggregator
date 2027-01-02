@@ -20,7 +20,15 @@ class GalleriesPage extends ConsumerStatefulWidget {
 }
 
 class _GalleriesPageState extends ConsumerState<GalleriesPage> {
+  static const List<(String, String)> _sources = [
+    ('yandere_pool', 'Yande.re 画册'),
+    ('imhentai', 'IMHentai 漫画'),
+    ('konachan_pool', 'Konachan 画册'),
+    ('ehentai', 'E-Hentai'),
+  ];
+
   final TextEditingController _searchCtrl = TextEditingController();
+  String _selectedSource = 'yandere_pool';
   List<GalleryItemModel> _items = const [];
   bool _loading = false;
   bool _usingExhentai = false;
@@ -53,6 +61,7 @@ class _GalleriesPageState extends ConsumerState<GalleriesPage> {
       final res = await ref.read(gatewayClientProvider).searchGalleries(
             query: _searchCtrl.text.trim(),
             page: nextPage,
+            source: _selectedSource,
             safetyMode: mode,
           );
       if (!mounted) return;
@@ -119,7 +128,14 @@ class _GalleriesPageState extends ConsumerState<GalleriesPage> {
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Text(
-                                  _usingExhentai ? 'ExHentai' : 'E-Hentai 表站',
+                                  switch (_selectedSource) {
+                                    'yandere_pool' => 'Yande.re 直连',
+                                    'konachan_pool' => 'Konachan 直连',
+                                    'imhentai' => 'IMHentai 直连',
+                                    _ => _usingExhentai
+                                        ? 'ExHentai'
+                                        : 'E-Hentai 表站',
+                                  },
                                   style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
@@ -153,6 +169,39 @@ class _GalleriesPageState extends ConsumerState<GalleriesPage> {
                 ),
               ),
             ),
+
+            // Source Switcher Pills
+            SliverToBoxAdapter(
+              child: SizedBox(
+                height: 38,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _sources.length,
+                  separatorBuilder: (_, _) => const SizedBox(width: 8),
+                  itemBuilder: (_, idx) {
+                    final (key, label) = _sources[idx];
+                    final selected = _selectedSource == key;
+                    return ChoiceChip(
+                      label: Text(label, style: const TextStyle(fontSize: 12)),
+                      selected: selected,
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        if (_selectedSource == key) return;
+                        setState(() {
+                          _selectedSource = key;
+                          _items = const [];
+                          _warning = null;
+                        });
+                        _search(reset: true);
+                      },
+                    );
+                  },
+                ),
+              ),
+            ),
+
+            const SliverToBoxAdapter(child: SizedBox(height: 8)),
 
             // Search bar
             SliverToBoxAdapter(
@@ -369,7 +418,9 @@ class _GalleryCoverCard extends StatelessWidget {
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Text(
-                        '${gallery.pageCount}P · ★${gallery.ratingScore.toStringAsFixed(1)}',
+                        gallery.pageCount > 0
+                            ? '${gallery.pageCount}P · ★${gallery.ratingScore.toStringAsFixed(1)}'
+                            : '点击阅读',
                         style: const TextStyle(
                           fontSize: 10,
                           color: Colors.white,

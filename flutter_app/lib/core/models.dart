@@ -788,6 +788,7 @@ class ArtistFeedResponseModel {
 }
 
 class GalleryItemModel {
+  final String source;
   final int gid;
   final String token;
   final String title;
@@ -803,6 +804,7 @@ class GalleryItemModel {
   final bool blurred;
 
   const GalleryItemModel({
+    this.source = 'ehentai',
     required this.gid,
     required this.token,
     required this.title,
@@ -830,6 +832,7 @@ class GalleryItemModel {
 
   factory GalleryItemModel.fromJson(Map<String, dynamic> json) =>
       GalleryItemModel(
+        source: (json['source'] ?? 'ehentai').toString(),
         gid: (json['gid'] as num?)?.toInt() ?? 0,
         token: (json['token'] ?? '').toString(),
         title: (json['title'] ?? '').toString(),
@@ -884,18 +887,31 @@ class GalleryPageInfoModel {
   final int pageNum;
   final String pageToken;
   final String pageUrl;
+  final String? imageUrl;
 
   const GalleryPageInfoModel({
     required this.pageNum,
     required this.pageToken,
     required this.pageUrl,
+    this.imageUrl,
   });
+
+  String? resolveImageUrl(String baseUrl) {
+    final raw = imageUrl;
+    if (raw == null || raw.isEmpty) return null;
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return raw;
+    final cleanBase = baseUrl.endsWith('/')
+        ? baseUrl.substring(0, baseUrl.length - 1)
+        : baseUrl;
+    return '$cleanBase$raw';
+  }
 
   factory GalleryPageInfoModel.fromJson(Map<String, dynamic> json) =>
       GalleryPageInfoModel(
         pageNum: (json['pageNum'] as num?)?.toInt() ?? 1,
         pageToken: (json['pageToken'] ?? '').toString(),
         pageUrl: (json['pageUrl'] ?? '').toString(),
+        imageUrl: json['imageUrl']?.toString(),
       );
 }
 

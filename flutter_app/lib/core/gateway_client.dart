@@ -17,8 +17,8 @@ class GatewayClient {
     _dio = Dio(
       BaseOptions(
         baseUrl: _normalizeBase(baseUrl),
-        connectTimeout: const Duration(seconds: 6),
-        receiveTimeout: const Duration(seconds: 15),
+        connectTimeout: const Duration(seconds: 10),
+        receiveTimeout: const Duration(seconds: 22),
         headers: {
           'X-API-Token': apiToken,
           'Accept': 'application/json',
@@ -441,6 +441,7 @@ class GatewayClient {
   Future<GallerySearchResponseModel> searchGalleries({
     String query = '',
     int page = 1,
+    String source = 'yandere_pool',
     SafetyMode? safetyMode,
   }) async {
     final resp = await _dio.get<Map<String, dynamic>>(
@@ -448,9 +449,10 @@ class GatewayClient {
       queryParameters: {
         'q': query,
         'page': page,
+        'source': source,
         if (safetyMode != null) 'safetyMode': safetyMode.name,
       },
-      options: Options(receiveTimeout: const Duration(seconds: 20)),
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
     );
     return GallerySearchResponseModel.fromJson(resp.data ?? {});
   }
@@ -458,16 +460,18 @@ class GatewayClient {
   Future<GalleryDetailModel> getGalleryDetail({
     required int gid,
     required String token,
+    String source = 'ehentai',
     int page = 1,
     SafetyMode? safetyMode,
   }) async {
     final resp = await _dio.get<Map<String, dynamic>>(
       '/api/v1/galleries/$gid/$token',
       queryParameters: {
+        'source': source,
         'page': page,
         if (safetyMode != null) 'safetyMode': safetyMode.name,
       },
-      options: Options(receiveTimeout: const Duration(seconds: 20)),
+      options: Options(receiveTimeout: const Duration(seconds: 25)),
     );
     return GalleryDetailModel.fromJson(resp.data ?? {});
   }

@@ -11,6 +11,7 @@ from fastapi.responses import StreamingResponse
 
 from app.adapters.booru_client import BooruBridgeClient
 from app.adapters.ehentai_adapter import EHentaiAdapter
+from app.adapters.multi_gallery_adapter import MultiGalleryAdapter
 from app.adapters.pixiv_adapter import PixivAdapter
 from app.adapters.wallhaven_adapter import WallhavenAdapter
 from app.adapters.x_adapter import XAdapter
@@ -70,6 +71,7 @@ class AppContainer:
         self.pixiv = PixivAdapter(settings)
         self.x_adapter = XAdapter(settings)
         self.ehentai = EHentaiAdapter(settings)
+        self.multi_gallery = MultiGalleryAdapter(settings)
         self.image_proxy = ImageProxyService(settings)
         self.wd14 = WD14TaggerService(settings)
         self.updater = UpdaterService(settings)
@@ -112,6 +114,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             await container.pixiv.close()
             await container.x_adapter.close()
             await container.ehentai.close()
+            await container.multi_gallery.close()
             await container.image_proxy.close()
             await container.updater.close()
             await container.db.close()
@@ -627,12 +630,22 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
             applied_safety_mode=effective_mode,
         )
 
-    # ---- Phase 3: E-Hentai / ExHentai Galleries & Manga Reader ----
+    # ---- Phase 3: Multi-Source Galleries & Manga Reader (Yande.re / Konachan Pools, IMHentai, E-Hentai) ----
+
+    def _gallery_proxy_source(gallery_source: str) -> str:
+        if gallery_source == "yandere_pool":
+            return "yandere"
+        if gallery_source == "konachan_pool":
+            return "konachan"
+        if gallery_source == "imhentai":
+            return "imhentai"
+        return "ehentai"
 
     @app.get("/api/v1/galleries/search", response_model=GallerySearchResponse)
     async def search_galleries(
         q: str = Query(default=""),
         page: int = Query(default=1, ge=1, le=200),
+        source: str = Query(default="yandere_pool"),
         safety_mode: Optional[SafetyMode] = Query(default=None, alias="safetyMode"),
         _token: str = Depends(require_token),
         c: AppContainer = Depends(get_container),
@@ -641,39 +654,62 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         site_map = await c.db.get_site_runtime_map()
         eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
         using_ex = bool(
-            eh_creds.get("ipb_member_id")
+            source == "ehentai"
+            and eh_creds.get("ipb_member_id")
             and eh_creds.get("ipb_pass_hash")
             and eh_creds.get("igneous")
         )
         soft_blocked = await c.db.get_soft_blocked_tags()
 
-        # Translate non-ASCII Chinese query for E-Hentai search as well
+        # Translate non-ASCII Chinese query for gallery search as well
         search_q = q.strip()
         if search_q and not search_q.isascii():
             mapped = await c.db.resolve_alias(search_q)
             if mapped:
                 search_q = mapped.replace("_", " ")
 
+        proxy_src = _gallery_proxy_source(source)
         try:
-            items, next_cursor = await c.ehentai.search_galleries(
-                query=search_q,
-                page=page,
-                safety_mode=effective_mode,
-                credentials=eh_creds,
-                soft_blocked_tags=soft_blocked,
-            )
+            warning: Optional[str] = None
+            if source in ("yandere_pool", "konachan_pool"):
+                items, next_cursor = await c.multi_gallery.search_moebooru_pools(
+                    source=source,
+                    query=search_q,
+                    page=page,
+                    safety_mode=effective_mode,
+                    soft_blocked_tags=soft_blocked,
+                )
+            elif source == "imhentai":
+                items, next_cursor, warning = await c.multi_gallery.search_imhentai(
+                    query=search_q,
+                    page=page,
+                    safety_mode=effective_mode,
+                    soft_blocked_tags=soft_blocked,
+                )
+            else:
+                items, next_cursor = await c.ehentai.search_galleries(
+                    query=search_q,
+                    page=page,
+                    safety_mode=effective_mode,
+                    credentials=eh_creds,
+                    soft_blocked_tags=soft_blocked,
+                )
+
             # Rewrite cover thumbnails through signed local WebP proxy
             for g in items:
                 if g.thumb_url:
-                    g.thumb_url = c.aggregator._make_proxy_url(g.thumb_url, "ehentai", "thumb")
+                    g.thumb_url = c.aggregator._make_proxy_url(g.thumb_url, proxy_src, "thumb")
             return GallerySearchResponse(
+                source=source,
                 items=items,
                 next_cursor=next_cursor,
                 applied_safety_mode=effective_mode,
                 using_exhentai=using_ex,
+                warning=warning,
             )
         except Exception as exc:
             return GallerySearchResponse(
+                source=source,
                 items=[],
                 next_cursor=None,
                 applied_safety_mode=effective_mode,
@@ -686,6 +722,7 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         gid: int,
         token: str,
         page: int = Query(default=1, ge=1, le=200),
+        source: str = Query(default="ehentai"),
         safety_mode: Optional[SafetyMode] = Query(default=None, alias="safetyMode"),
         _token: str = Depends(require_token),
         c: AppContainer = Depends(get_container),
@@ -693,18 +730,37 @@ def create_app(custom_settings: Optional[Settings] = None) -> FastAPI:
         effective_mode = safety_mode or await c.db.get_safety_mode()
         site_map = await c.db.get_site_runtime_map()
         eh_creds = (site_map.get("ehentai") or {}).get("credentials") or {}
+        soft_blocked = await c.db.get_soft_blocked_tags()
+        proxy_src = _gallery_proxy_source(source)
         try:
-            detail = await c.ehentai.get_gallery_detail(
-                gid=gid,
-                token=token,
-                page=page,
-                safety_mode=effective_mode,
-                credentials=eh_creds,
-            )
+            if source in ("yandere_pool", "konachan_pool"):
+                detail = await c.multi_gallery.get_moebooru_pool_detail(
+                    source=source,
+                    gid=gid,
+                    safety_mode=effective_mode,
+                    soft_blocked_tags=soft_blocked,
+                )
+            elif source == "imhentai":
+                detail = await c.multi_gallery.get_imhentai_detail(
+                    gid=gid,
+                    safety_mode=effective_mode,
+                    soft_blocked_tags=soft_blocked,
+                )
+            else:
+                detail = await c.ehentai.get_gallery_detail(
+                    gid=gid,
+                    token=token,
+                    page=page,
+                    safety_mode=effective_mode,
+                    credentials=eh_creds,
+                )
             if detail.gallery.thumb_url:
                 detail.gallery.thumb_url = c.aggregator._make_proxy_url(
-                    detail.gallery.thumb_url, "ehentai", "thumb"
+                    detail.gallery.thumb_url, proxy_src, "thumb"
                 )
+            for pg in detail.pages:
+                if pg.image_url:
+                    pg.image_url = c.aggregator._make_proxy_url(pg.image_url, proxy_src, "sample")
             return detail
         except PermissionError as exc:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc

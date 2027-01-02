@@ -58,10 +58,12 @@ class _GalleryReaderPageState extends ConsumerState<GalleryReaderPage> {
     }
     try {
       final client = ref.read(gatewayClientProvider);
+      final baseUrl = ref.read(connectionProvider).activeEndpoint;
       final mode = ref.read(settingsProvider).effectiveSafetyMode;
       final detail = await client.getGalleryDetail(
         gid: widget.gallery.gid,
         token: widget.gallery.token,
+        source: widget.gallery.source,
         page: listPage,
         safetyMode: mode,
       );
@@ -71,6 +73,10 @@ class _GalleryReaderPageState extends ConsumerState<GalleryReaderPage> {
         for (final p in detail.pages) {
           if (!existing.contains(p.pageNum)) {
             _pages.add(p);
+          }
+          final directUrl = p.resolveImageUrl(baseUrl);
+          if (directUrl != null && directUrl.isNotEmpty) {
+            _resolvedUrls[p.pageNum] = directUrl;
           }
         }
         _pages.sort((a, b) => a.pageNum.compareTo(b.pageNum));

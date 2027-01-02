@@ -51,6 +51,7 @@ ALLOWED_IMAGE_HOST_SUFFIXES: Tuple[str, ...] = (
     "e-hentai.org",
     "exhentai.org",
     "hath.network",
+    "imhentai.xxx",
 )
 
 SOURCE_REFERERS: Dict[str, str] = {
@@ -66,6 +67,7 @@ SOURCE_REFERERS: Dict[str, str] = {
     "pixiv": "https://www.pixiv.net/",
     "x": "https://x.com/",
     "ehentai": "https://e-hentai.org/",
+    "imhentai": "https://imhentai.xxx/",
 }
 
 BROWSER_UA = (
@@ -285,7 +287,7 @@ class ImageProxyService:
 
     async def _fetch_bytes(self, url: str, headers: Dict[str, str], source: str) -> Tuple[bytes, str]:
         # Try fast pooled httpx HTTP/2 first for standard CDNs; fall back to pooled curl_cffi for TLS-strict hosts
-        if source not in ("danbooru", "pixiv"):
+        if source not in ("danbooru", "pixiv", "imhentai"):
             try:
                 resp = await self._httpx_client.get(url, headers=headers)
                 if resp.status_code == 200:

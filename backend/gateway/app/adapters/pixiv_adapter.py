@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 import httpx
 
@@ -17,6 +19,93 @@ _PIXIV_HASH_SECRET = "28c1fdd170a5204386cb1313c7077b34f83e4aaf4aa829ce78c231e05b
 _PIXIV_OAUTH_URL = "https://oauth.secure.pixiv.net/auth/token"
 _PIXIV_API_BASE = "https://app-api.pixiv.net"
 _PIXIV_UA = "PixivAndroidApp/5.0.234 (Android 11; Pixel 5)"
+_PIXIV_WEB_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Referer": "https://www.pixiv.net/",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+}
+_PXIMG_CROP_RE = re.compile(r"/c/[^/]+/img-master/")
+
+
+def _upgrade_pximg_url(thumb_url: str) -> str:
+    """Upgrades cropped Pixiv square thumbnails (/c/250x250.../img-master/..._square1200.jpg) to full-aspect master1200."""
+    if not thumb_url:
+        return ""
+    upgraded = _PXIMG_CROP_RE.sub("/img-master/", thumb_url)
+    upgraded = upgraded.replace("_square1200.", "_master1200.").replace("_custom1200.", "_master1200.")
+    return upgraded
+
+
+def _map_pixiv_web_item(raw: Dict[str, Any], *, from_ranking: bool = False) -> Optional[UnifiedPost]:
+    illust_id = str(raw.get("illust_id" if from_ranking else "id") or "")
+    if not illust_id:
+        return None
+    raw_url = str(raw.get("url") or "")
+    if not raw_url:
+        return None
+    sample_url = _upgrade_pximg_url(raw_url)
+    content_type_obj = raw.get("illust_content_type")
+    sexual_flag = content_type_obj.get("sexual", 0) if isinstance(content_type_obj, dict) else 0
+    x_restrict = int(raw.get("xRestrict") or sexual_flag or 0)
+    rating = ContentRating.explicit if x_restrict >= 1 else ContentRating.general
+
+    raw_tags = raw.get("tags") or []
+    tags: List[str] = []
+    for t in raw_tags:
+        nt = str(t).strip().lower().replace(" ", "_")
+        if nt and nt not in tags:
+            tags.append(nt)
+
+    ai_type = int(raw.get("aiType") or raw.get("illust_ai_type") or 0)
+    if ai_type == 2 and "ai-generated" not in tags:
+        tags.append("ai-generated")
+
+    artist = str(raw.get("user_name" if from_ranking else "userName") or "").strip()
+    artists = [artist] if artist else []
+
+    created_at = datetime.now(timezone.utc)
+    ts = raw.get("illust_upload_timestamp")
+    if isinstance(ts, (int, float)) and ts > 0:
+        created_at = datetime.fromtimestamp(float(ts), tz=timezone.utc)
+    else:
+        created_raw = str(raw.get("createDate") or raw.get("date") or "").strip()
+        if created_raw:
+            try:
+                created_at = datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            except ValueError:
+                m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(\d{1,2}):(\d{2})", created_raw)
+                if m:
+                    created_at = datetime(
+                        int(m.group(1)),
+                        int(m.group(2)),
+                        int(m.group(3)),
+                        int(m.group(4)),
+                        int(m.group(5)),
+                        tzinfo=timezone.utc,
+                    )
+
+    return UnifiedPost(
+        uid=f"pixiv:{illust_id}",
+        source="pixiv",
+        native_id=illust_id,
+        post_url=f"https://www.pixiv.net/artworks/{illust_id}",
+        thumb_url=raw_url,
+        sample_url=sample_url or raw_url,
+        original_url=sample_url or raw_url,
+        width=int(raw.get("width") or 0),
+        height=int(raw.get("height") or 0),
+        file_ext=_extract_ext(sample_url or raw_url),
+        md5=None,
+        rating=rating,
+        tags=tags,
+        artists=artists,
+        score=int(raw.get("total_score") or raw.get("bookmarkCount") or 0),
+        created_at=created_at,
+    )
 
 
 def _pixiv_auth_headers() -> Dict[str, str]:
@@ -150,6 +239,65 @@ class PixivAdapter:
         self._token_cache[refresh_token] = (access_token, time.time() + expires_in)
         return access_token
 
+    async def _search_public_web(
+        self,
+        *,
+        include_tags: List[str],
+        page: int,
+        timeout_seconds: float,
+        ai_filter: AiFilterMode,
+    ) -> Tuple[List[UnifiedPost], Optional[str]]:
+        if include_tags:
+            word = " ".join(t.replace("_", " ") for t in include_tags[:4])
+            encoded = quote(word, safe="")
+            params: Dict[str, Any] = {
+                "word": word,
+                "order": "date_d",
+                "mode": "all",
+                "p": max(1, page),
+                "s_mode": "s_tag",
+                "type": "all",
+                "lang": "zh",
+            }
+            if ai_filter == AiFilterMode.exclude:
+                params["ai_type"] = 1
+            resp = await self._client.get(
+                f"https://www.pixiv.net/ajax/search/artworks/{encoded}",
+                headers=_PIXIV_WEB_HEADERS,
+                params=params,
+                timeout=timeout_seconds,
+            )
+            resp.raise_for_status()
+            body = (resp.json() or {}).get("body") or {}
+            raw_list = (body.get("illustManga") or {}).get("data") or []
+            posts: List[UnifiedPost] = []
+            for raw in raw_list:
+                if not isinstance(raw, dict) or raw.get("isAdContainer"):
+                    continue
+                mapped = _map_pixiv_web_item(raw, from_ranking=False)
+                if mapped is not None:
+                    posts.append(mapped)
+            next_cursor = str(page + 1) if len(posts) >= 20 else None
+            return posts, next_cursor
+
+        resp = await self._client.get(
+            "https://www.pixiv.net/ranking.php",
+            headers=_PIXIV_WEB_HEADERS,
+            params={"mode": "daily", "content": "illust", "p": max(1, page), "format": "json"},
+            timeout=timeout_seconds,
+        )
+        resp.raise_for_status()
+        payload = resp.json() or {}
+        posts = []
+        for raw in payload.get("contents") or []:
+            if not isinstance(raw, dict):
+                continue
+            mapped = _map_pixiv_web_item(raw, from_ranking=True)
+            if mapped is not None:
+                posts.append(mapped)
+        next_cursor = str(page + 1) if payload.get("next") else None
+        return posts, next_cursor
+
     async def search(
         self,
         *,
@@ -163,7 +311,12 @@ class PixivAdapter:
     ) -> Tuple[List[UnifiedPost], Optional[str]]:
         refresh_token = (credentials.get("refresh_token") or self.settings.pixiv_refresh_token or "").strip()
         if not refresh_token:
-            raise RuntimeError("Pixiv requires refresh_token in Settings -> Sources")
+            return await self._search_public_web(
+                include_tags=include_tags,
+                page=page,
+                timeout_seconds=timeout_seconds,
+                ai_filter=ai_filter,
+            )
 
         access_token = await self._get_access_token(refresh_token)
         headers = {
@@ -213,7 +366,40 @@ class PixivAdapter:
     ) -> Tuple[List[UnifiedPost], Optional[str]]:
         refresh_token = (credentials.get("refresh_token") or self.settings.pixiv_refresh_token or "").strip()
         if not refresh_token:
-            raise RuntimeError("Pixiv artist sync requires refresh_token in Settings -> Sources")
+            uid = user_id.strip()
+            prof = await self._client.get(
+                f"https://www.pixiv.net/ajax/user/{uid}/profile/all",
+                headers=_PIXIV_WEB_HEADERS,
+                timeout=10.0,
+            )
+            prof.raise_for_status()
+            illusts_dict = ((prof.json() or {}).get("body") or {}).get("illusts") or {}
+            ids = list(illusts_dict.keys())[:limit]
+            if not ids:
+                return [], None
+            params = [("ids[]", i) for i in ids]
+            params.append(("work_category", "illust"))
+            params.append(("is_first_page", "1"))
+            det = await self._client.get(
+                f"https://www.pixiv.net/ajax/user/{uid}/profile/illusts",
+                headers=_PIXIV_WEB_HEADERS,
+                params=params,
+                timeout=10.0,
+            )
+            det.raise_for_status()
+            works = ((det.json() or {}).get("body") or {}).get("works") or {}
+            posts: List[UnifiedPost] = []
+            display_name: Optional[str] = None
+            for i in ids:
+                raw = works.get(i)
+                if not isinstance(raw, dict):
+                    continue
+                if not display_name:
+                    display_name = (raw.get("userName") or "").strip() or None
+                mapped = _map_pixiv_web_item(raw, from_ranking=False)
+                if mapped is not None:
+                    posts.append(mapped)
+            return posts, display_name
 
         access_token = await self._get_access_token(refresh_token)
         headers = {
@@ -228,8 +414,8 @@ class PixivAdapter:
         )
         resp.raise_for_status()
         payload = resp.json()
-        posts: List[UnifiedPost] = []
-        display_name: Optional[str] = None
+        posts = []
+        display_name = None
         for raw in (payload.get("illusts") or [])[:limit]:
             if not display_name:
                 display_name = ((raw.get("user") or {}).get("name") or "").strip() or None

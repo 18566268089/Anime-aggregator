@@ -547,9 +547,20 @@ class AggregatorService:
             cfg = site_map.get(sk)
             if not cfg:
                 continue
-            if sk == "pixiv" and not (cfg["credentials"].get("refresh_token") or self.settings.pixiv_refresh_token):
-                continue
             meta = cfg["meta"]
+            if (
+                sk == "pixiv"
+                and only_explicit_requested
+                and not (cfg["credentials"].get("refresh_token") or self.settings.pixiv_refresh_token)
+            ):
+                warnings.append(
+                    SearchWarning(
+                        source="pixiv",
+                        code="pixiv_r18_requires_token",
+                        message="Pixiv 免登通道仅返回公开全年龄作品；如需检索隐私/R-18 请在设置填入 Pixiv refresh_token。",
+                    )
+                )
+                continue
             if safety_mode == SafetyMode.sfw and meta.nsfw_only:
                 continue
             if safety_mode != SafetyMode.sfw and only_non_general_requested and sk == "safebooru":

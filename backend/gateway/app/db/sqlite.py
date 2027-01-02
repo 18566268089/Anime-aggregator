@@ -44,7 +44,7 @@ SITE_CATALOG: Tuple[SiteMeta, ...] = (
     SiteMeta("e621", "e621 / e926", "e621", False, True, False, True, 1000, ("username", "api_key")),
     SiteMeta("xbooru", "Xbooru", "gelbooru", True, True, True, False, 350, ()),
     SiteMeta("wallhaven", "Wallhaven", "wallhaven", True, True, False, True, 350, ("api_key",)),
-    SiteMeta("pixiv", "Pixiv", "pixiv", False, True, False, True, 600, ("refresh_token",)),
+    SiteMeta("pixiv", "Pixiv", "pixiv", True, True, False, True, 600, ("refresh_token",)),
     SiteMeta("x", "X / Twitter (追更)", "x", False, True, False, True, 1200, ("auth_token", "ct0")),
     SiteMeta("ehentai", "E-Hentai / ExHentai (图集)", "ehentai", True, True, False, True, 800, ("ipb_member_id", "ipb_pass_hash", "igneous")),
 )
